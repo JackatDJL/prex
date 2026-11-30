@@ -8,6 +8,9 @@ Prex (Previews Extended) reserves local TCP ports and starts a development comma
 bun add -g @jkxrx/prex
 prex bun run dev
 prex run --ports 2 -- ./dev-stack
+prex start web
+prex start -- bun run dev
+prex start -- composer dev
 ```
 
 To work on the source checkout, install its dependencies and build the CLI:
@@ -18,7 +21,11 @@ bun run build
 bun run test
 ```
 
-The short form passes the program and its arguments through as-is. Use `prex run -- <program> [arguments…]` when the command name conflicts with a Prex option or reserved subcommand. `--ports` accepts 1 to 5; integrations can choose the default when it is omitted. `--profile` selects an integration profile.
+Prex detects common stacks from project manifests and config files on each start. Built-in adapters set framework-specific host/port flags for Vite, Next.js, Astro, Nuxt, SvelteKit and Laravel. Laravel with Vite starts both servers in order and isolates the Laravel hot file per session. Set `framework = ""` in `config/prex.toml` to request detection, a framework name to override it, or `"generic"` to use only `PORT`. Detection is read-only and is not cached. Ambiguous manifests require an explicit framework.
+
+For Laravel with Vite, `prex start -- composer dev` launches the standard web and asset servers. Prex does not infer extra workers or arbitrary scripts from `composer dev`; define those in a TOML service graph. The [project configuration guide](docs/site/content/en/configuration.mdx) documents framework detection, readiness checks, port roles and `{{url.service}}` injection.
+
+The short form passes the program and its arguments through. Use `prex run -- <program> [arguments…]` when the command name conflicts with a Prex option or reserved subcommand. `--ports` accepts 1 to 5; `--profile` selects a legacy integration profile. For custom multi-process stacks, define a service graph in `config/prex.toml`. `prex --help` lists the startup forms and links to the configuration guide.
 
 Prex runs in the current directory, inherits the environment and standard streams, and returns the child's exit status. The selected ports are printed to stderr. A command or project must use the provided port environment variables for its server to listen on them.
 
@@ -26,7 +33,7 @@ The npm package requires Bun 1.4.4 or newer. The compiled binaries include Bun.
 
 ## Project scripts and documentation
 
-Define scripts in `config/prex.toml` and start them with `prex <name>`. A script can reserve up to five named ports and pass them as arguments or environment variables. The repository's own `prex docs` script runs the Fumadocs development server on an assigned port. `just docs` calls the same script.
+Define scripts in `config/prex.toml` and start them with `prex <name>`. A service graph can declare up to five named ports across independent processes, dependency order, readiness checks and cross-service URLs. The repository's own `prex docs` script runs the Fumadocs development server on an assigned port. `just docs` calls the same script.
 
 - [Project configuration](docs/site/content/docs/configuration.mdx)
 - [Just recipes](docs/site/content/docs/just.mdx)

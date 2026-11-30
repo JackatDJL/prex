@@ -25,6 +25,8 @@ const EndpointSchema = Schema.Struct({
   port: Schema.Int,
   local: Schema.String,
   tailscale: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  scheme: Schema.optionalKey(Schema.String),
 });
 const SessionSchema = Schema.Struct({
   id: Schema.String,
@@ -37,7 +39,7 @@ const SessionSchema = Schema.Struct({
 export type Endpoint = typeof EndpointSchema.Type;
 export type Session = typeof SessionSchema.Type;
 
-const startupTimeout = 50_000;
+const startupTimeout = 180_000;
 const statePath = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "prex", "sessions");
 const sessionPath = (id: string) => join(statePath(), id);
 const socketPath = (id: string) => join(sessionPath(id), "control");
@@ -79,9 +81,10 @@ export const startSession = Effect.fn("startSession")(function* (
       child.once("error", (error) => finish(Effect.fail(error)));
       child.once("exit", (code) => finish(Effect.fail(new Error(`Session vorzeitig beendet (${code}).`))));
       child.once("disconnect", () => finish(Effect.fail(new Error("Session hat die Startverbindung geschlossen."))));
-      child.once("message", (message: { session?: Session; error?: string }) => {
+      child.on("message", (message: { session?: Session; error?: string; progress?: string }) => {
+        if (message.progress) process.stderr.write(`Prex: ${message.progress}\n`);
         if (message.session) finish(Effect.succeed(message.session), true);
-        else finish(Effect.fail(new Error(message.error ?? "Ungültige Antwort vom Session-Prozess.")));
+        else if (message.error) finish(Effect.fail(new Error(message.error)));
       });
       return Effect.sync(() => finish(Effect.fail(new Error("Session-Start abgebrochen."))));
     }).pipe(Effect.timeoutOrElse({
@@ -94,13 +97,18 @@ export const startSession = Effect.fn("startSession")(function* (
 export const runSession = Effect.fn("runSession")(function* <E, R>(
   id: string,
   name: string,
-  run: (signal: AbortSignal, ready: (urls: Endpoint[], cwd: string) => Effect.Effect<void, Error>) => Effect.Effect<number, E, R>,
+  run: (
+    signal: AbortSignal,
+    ready: (urls: Endpoint[], cwd: string) => Effect.Effect<void, Error>,
+    progress: (message: string) => void,
+  ) => Effect.Effect<number, E, R>,
 ) {
   if (!process.send || !/^[0-9a-f]{16}$/.test(id)) {
     return yield* Effect.fail(new Error("Ungültiger interner Session-Aufruf."));
   }
   const fs = yield* FileSystem.FileSystem;
   const path = join(sessionPath(id), "session.json");
+  const temporaryPath = path + ".tmp";
   const controller = new AbortController();
   const stop = () => controller.abort();
   const waiting = new Set<Socket>();
@@ -136,12 +144,17 @@ export const runSession = Effect.fn("runSession")(function* <E, R>(
       const session: Session = {
         id, name, cwd, startedAt: new Date().toISOString(), urls, log: join(sessionPath(id), "output.log"),
       };
-      yield* fs.writeFileString(path + ".tmp", JSON.stringify(session), { mode: 0o600, flag: "wx" });
-      yield* fs.rename(path + ".tmp", path);
+      yield* fs.writeFileString(temporaryPath, JSON.stringify(session), { mode: 0o600, flag: "wx" });
+      yield* fs.rename(temporaryPath, path);
       if (process.connected) process.send?.({ session });
-    }).pipe(Effect.uninterruptible));
+    }), (message) => {
+      if (process.connected) process.send?.({ progress: message });
+    });
   }).pipe(
-    Effect.ensuring(fs.remove(path, { force: true }).pipe(
+    Effect.ensuring(Effect.all([
+      fs.remove(path, { force: true }),
+      fs.remove(temporaryPath, { force: true }),
+    ], { discard: true }).pipe(
       Effect.ensuring(Effect.sync(() => {
         for (const socket of connections) {
           if (waiting.has(socket)) socket.end("ok");

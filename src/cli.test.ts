@@ -20,6 +20,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { parseArgs } from "./cli.js";
+import { isFrameworkCommand } from "./frameworks.js";
 
 const cli = process.env.PREX_TEST_BINARY ?? join(import.meta.dir, "cli.ts");
 const executable = process.env.PREX_TEST_BINARY ? [cli] : [process.execPath, "--no-env-file", cli];
@@ -89,9 +90,20 @@ test("invalid counts and a missing run separator are rejected", () => {
   assert.throws(() => parseArgs(["run", "dev"]), /nach '--'/);
 });
 
+test("Laravel adapters only claim server commands", () => {
+  assert.equal(isFrameworkCommand(["php", "artisan", "serve"], "laravel"), true);
+  assert.equal(isFrameworkCommand(["php", "artisan", "migrate"], "laravel"), false);
+  assert.equal(isFrameworkCommand(["composer", "dev"], "laravel-vite"), true);
+  assert.equal(isFrameworkCommand(["composer", "install"], "laravel-vite"), false);
+});
+
 integration("help, argv forwarding, port environment, exit status and start failures", Effect.gen(function* () {
   const { invoke, ok } = yield* fixture();
-  assert.match(yield* ok(["--help"]), /Usage:/);
+  const help = yield* ok(["--help"]);
+  assert.match(help, /Usage:/);
+  assert.match(help, /prex start -- composer dev/);
+  assert.match(help, /scripts\.<name>\.services\.<service>/);
+  assert.match(help, /https:\/\/prex\.djl\.foundation\/docs\/configuration/);
   const result = yield* invoke(["run", "--ports", "1", "--", ...child(
     "console.log(JSON.stringify({args:process.argv.slice(1),port:process.env.PORT,same:process.env.PORT===process.env.PREX_PORT}));process.exit(7)",
   ), "feature A", ""]);
@@ -127,6 +139,33 @@ command = ${JSON.stringify(child("process.exit(0)"))}
     cwd: yield* fs.realPath(root), args: ["--port", webPort, "feature A"], url: `ws://127.0.0.1:${signalPort}`,
   });
   assert.deepEqual(yield* invoke(["check"], { cwd }), { code: 0, stderr: "", stdout: "" });
+}));
+
+integration("legacy hyphenated script names remain valid without ports", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), `
+version = 1
+[scripts.check-all]
+command = ${JSON.stringify([process.execPath, "-e", "console.log('ran')"])}
+`);
+
+  const result = yield* invoke(["check-all"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, "ran\n");
+}));
+
+integration("generic commands keep the invocation directory when config is found above", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  const tools = join(root, "tools");
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.makeDirectory(tools, { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), 'version = 1\nframework = "generic"\n');
+  yield* fs.writeFileString(join(tools, "dev-server"), "#!/bin/sh\npwd\n", { mode: 0o700 });
+
+  const result = yield* invoke(["run", "--", "./dev-server"], { cwd: tools });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout.trim(), yield* fs.realPath(tools));
 }));
 
 integration("portfolio profile sets two roles and removes its runtime directory", Effect.gen(function* () {
@@ -316,4 +355,341 @@ integration("Effect log levels filter diagnostics and traces without changing ch
   const invalid = yield* invoke(["list", "--loglevel", "verbose"]);
   assert.equal(invalid.code, 1);
   assert.match(invalid.stderr, /--loglevel erwartet/);
+}));
+
+integration("Vite autodetection supports both start forms and parallel worktree ports", Effect.gen(function* () {
+  const { fs, root, invoke, ok } = yield* fixture();
+  const viteServer = `
+    import { createServer } from 'node:http';
+    const args = process.argv.slice(2);
+    const value = (name) => args[args.indexOf(name) + 1];
+    const host = value('--host');
+    const port = Number(value('--port'));
+    if (!host || !port || !args.includes('--strictPort')) process.exit(19);
+    console.log(JSON.stringify({ host, port, strict: args.includes('--strictPort') }));
+    createServer((_request, response) => response.end('vite-ready')).listen(port, host);
+  `;
+  const worktrees = [join(root, "worktree-a"), join(root, "worktree-b")];
+  for (const worktree of worktrees) {
+    yield* fs.makeDirectory(worktree, { recursive: true });
+    yield* fs.makeDirectory(join(worktree, "config"), { recursive: true });
+    yield* fs.writeFileString(join(worktree, "package.json"), JSON.stringify({
+      packageManager: "bun@1.4.4", scripts: { dev: "node dev.mjs" }, devDependencies: { vite: "^7.0.0" },
+    }));
+    yield* fs.writeFileString(join(worktree, "config", "prex.toml"), 'version = 1\nframework = ""\n');
+    yield* fs.writeFileString(join(worktree, "vite.config.ts"), "export default {}\n");
+    yield* fs.writeFileString(join(worktree, "dev.mjs"), viteServer);
+  }
+  const [alias, direct] = yield* Effect.all([
+    invoke(["start", "--name", "vite-a", "--json", "web"], { cwd: worktrees[0] }),
+    invoke(["start", "--name", "vite-b", "--json", "--", "bun", "run", "dev"], { cwd: worktrees[1] }),
+  ], { concurrency: "unbounded" });
+  const aliasLog = alias.stderr.match(/Log: (.+)/)?.[1];
+  const directLog = direct.stderr.match(/Log: (.+)/)?.[1];
+  assert.equal(alias.code, 0, alias.stderr + (aliasLog ? yield* fs.readFileString(aliasLog) : ""));
+  assert.equal(direct.code, 0, direct.stderr + (directLog ? yield* fs.readFileString(directLog) : ""));
+  const first = JSON.parse(alias.stdout);
+  const second = JSON.parse(direct.stdout);
+  assert.notEqual(first.urls[0].port, second.urls[0].port);
+  assert.equal((yield* Effect.promise(() => fetch(first.urls[0].local))).status, 200);
+  assert.equal((yield* Effect.promise(() => fetch(second.urls[0].local))).status, 200);
+  assert.match(alias.stderr, /Waiting for web readiness/);
+  assert.match(yield* fs.readFileString(first.log), /"strict":true/);
+  assert.match(yield* fs.readFileString(second.log), /"strict":true/);
+  assert.deepEqual(JSON.parse(yield* ok(["stop-all", "--json"])).map(({ name }: { name: string }) => name).sort(), ["vite-a", "vite-b"]);
+  assert.deepEqual(yield* fs.readDirectory(join(root, "prex", "ports")), []);
+}));
+
+integration("Laravel Artisan maintenance commands pass through unchanged", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  const bin = join(root, "bin");
+  const argsFile = join(root, "php-args.txt");
+  yield* fs.makeDirectory(bin, { recursive: true });
+  yield* fs.writeFileString(join(root, "artisan"), "", { mode: 0o600 });
+  yield* fs.writeFileString(join(root, "composer.json"), JSON.stringify({
+    require: { "laravel/framework": "^12.0" },
+  }));
+  yield* fs.writeFileString(join(bin, "php"), [
+    "#!/bin/sh",
+    "printf '%s\\n' \"$@\" > \"$PREX_TEST_ARGS_FILE\"",
+    "printf '%s\\n' \"$PORT\"",
+    "",
+  ].join("\n"), { mode: 0o700 });
+
+  const result = yield* invoke(["run", "--", "php", "artisan", "migrate", "--force"], {
+    cwd: root,
+    env: { PATH: `${bin}:${process.env.PATH}`, PREX_TEST_ARGS_FILE: argsFile },
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual((yield* fs.readFileString(argsFile)).trim().split("\n"), ["artisan", "migrate", "--force"]);
+  const port = result.stdout.trim();
+  assert.match(port, /^\d+$/);
+  assert.match(result.stderr, new RegExp(`http://127\\.0\\.0\\.1:${port}`));
+}));
+
+integration("Laravel and Vite auto-start in order with isolated session hot files", Effect.gen(function* () {
+  const { fs, root, invoke, ok } = yield* fixture();
+  const bin = join(root, "bin");
+  const publicRoot = join(root, "public");
+  const bootstrap = join(root, "bootstrap");
+  const events = join(root, "events.log");
+  yield* fs.makeDirectory(bin, { recursive: true });
+  yield* fs.makeDirectory(publicRoot, { recursive: true });
+  yield* fs.makeDirectory(bootstrap, { recursive: true });
+  yield* fs.writeFileString(join(root, "artisan"), "#!/usr/bin/env php\n", { mode: 0o700 });
+  yield* fs.writeFileString(join(bootstrap, "app.php"), "<?php return [];\n");
+  yield* fs.writeFileString(join(publicRoot, "index.php"), "<?php\n");
+  yield* fs.writeFileString(join(root, "composer.json"), JSON.stringify({ require: { "laravel/framework": "^12.0" } }));
+  yield* fs.writeFileString(join(root, "package.json"), JSON.stringify({
+    packageManager: "bun@1.4.4", scripts: { dev: "vite" }, devDependencies: { vite: "^7.0.0", "laravel-vite-plugin": "^2.0.0" },
+  }));
+  const viteScript = join(root, "fake-vite.mjs");
+  const phpScript = join(root, "fake-php.mjs");
+  yield* fs.writeFileString(viteScript, `
+    import fs from 'node:fs';
+    const args = process.argv.slice(2);
+    const port = Number(args[args.indexOf('--port') + 1]);
+    fs.appendFileSync(process.env.PREX_TEST_EVENTS, 'vite|' + process.cwd() + '|' + port + '\\n');
+    fs.mkdirSync('public', { recursive: true });
+    fs.writeFileSync('public/hot', 'http://127.0.0.1:' + port);
+    Bun.serve({ hostname: '127.0.0.1', port, fetch: () => new Response('vite') });
+  `);
+  yield* fs.writeFileString(phpScript, `
+    import fs from 'node:fs';
+    const port = Number(process.argv[2]);
+    const hasHot = fs.existsSync('public/hot');
+    fs.appendFileSync(process.env.PREX_TEST_EVENTS, 'app|' + process.cwd() + '|' + port + '|' + hasHot + '|' + process.env.SERVER_PORT + '|' + process.env.APP_URL + '\\n');
+    if (!hasHot) process.exit(31);
+    Bun.serve({ hostname: '127.0.0.1', port, fetch: () => new Response('laravel') });
+  `);
+  yield* fs.writeFileString(join(bin, "bun"), `#!/bin/sh\nshift 2\nexec "$PREX_TEST_BUN" "$PREX_TEST_VITE_SCRIPT" "$@"\n`, { mode: 0o700 });
+  yield* fs.writeFileString(join(bin, "php"), `#!/bin/sh\nport=0\nwhile [ "$#" -gt 0 ]; do if [ "$1" = "--port" ]; then shift; port="$1"; fi; shift; done\nexec "$PREX_TEST_BUN" "$PREX_TEST_PHP_SCRIPT" "$port"\n`, { mode: 0o700 });
+  const env = {
+    PATH: bin + ":" + process.env.PATH,
+    PREX_TEST_BUN: process.execPath,
+    PREX_TEST_VITE_SCRIPT: viteScript,
+    PREX_TEST_PHP_SCRIPT: phpScript,
+    PREX_TEST_EVENTS: events,
+  };
+  const [left, right] = yield* Effect.all([
+    invoke(["start", "--name", "laravel-a", "--json", "--", "composer", "dev"], { cwd: root, env }),
+    invoke(["start", "--name", "laravel-b", "--json", "--", "composer", "dev"], { cwd: root, env }),
+  ], { concurrency: "unbounded" });
+  assert.equal(left.code, 0, left.stderr);
+  assert.equal(right.code, 0, right.stderr);
+  const sessions = [JSON.parse(left.stdout), JSON.parse(right.stdout)];
+  const allPorts = sessions.flatMap((session) => session.urls.map(({ port }: { port: number }) => port));
+  assert.equal(new Set(allPorts).size, 4);
+  const lines = (yield* fs.readFileString(events)).trim().split("\n");
+  const overlays = lines.filter((line) => line.startsWith("vite|")).map((line) => line.split("|")[1]);
+  assert.equal(overlays.length, 2);
+  assert.equal(new Set(overlays).size, 2);
+  const indexContents = yield* fs.readFileString(join(publicRoot, "index.php"));
+  yield* fs.writeFileString(join(publicRoot, "index.php"), "<?php // project file changed\n");
+  for (const overlay of overlays) {
+    assert.equal(yield* fs.readFileString(join(overlay, "public", "index.php")), indexContents);
+    const viteIndex = lines.findIndex((line) => line.startsWith("vite|" + overlay + "|"));
+    const appIndex = lines.findIndex((line) => line.startsWith("app|" + overlay + "|"));
+    assert.ok(viteIndex >= 0 && appIndex > viteIndex);
+    const app = lines[appIndex].split("|");
+    assert.equal(app[3], "true");
+    assert.equal(app[4], app[2]);
+    assert.equal(app[5], `http://127.0.0.1:${app[2]}`);
+    assert.equal(yield* fs.exists(join(overlay, "public", "hot")), true);
+  }
+  assert.equal(yield* fs.exists(join(publicRoot, "hot")), false);
+  assert.equal(JSON.parse(yield* ok(["stop-all", "--json"])).length, 2);
+  for (const overlay of overlays) assert.equal(yield* fs.exists(overlay), false);
+}));
+
+integration("three-service TOML graph injects URLs, orders startup, and waits for HTTP readiness", Effect.gen(function* () {
+  const { fs, root, invoke, ok } = yield* fixture();
+  const source = `
+    const name = process.env.SERVICE_NAME;
+    const healthyAt = Date.now() + (name === 'web' ? 350 : 0);
+    console.log(JSON.stringify({ service: name, signaling: process.env.SIGNALING_URL, web: process.env.WEB_URL }));
+    Bun.serve({ hostname: '127.0.0.1', port: Number(process.env.PORT), fetch: (request) =>
+      new Response('ready', { status: request.url.endsWith('/ready') && Date.now() < healthyAt ? 503 : 200 }) });
+  `;
+  const command = JSON.stringify(child(source));
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), `
+version = 1
+framework = ""
+
+[scripts.stack.services.signalling]
+command = ${command}
+ports = ["signal"]
+scheme = "ws"
+readiness = "tcp"
+env = { SERVICE_NAME = "signalling" }
+
+[scripts.stack.services.web]
+command = ${command}
+ports = ["web"]
+depends_on = ["signalling"]
+readiness = { http = "/ready" }
+env = { SERVICE_NAME = "web", SIGNALING_URL = "{{url.signalling}}" }
+
+[scripts.stack.services.expo]
+command = ${command}
+ports = ["expo"]
+depends_on = ["web"]
+readiness = "tcp"
+env = { SERVICE_NAME = "expo", WEB_URL = "{{url.web}}" }
+`);
+  const result = yield* invoke(["start", "--name", "stack", "--json", "stack"]);
+  assert.equal(result.code, 0, result.stderr);
+  const session = JSON.parse(result.stdout);
+  const byName = Object.fromEntries(session.urls.map((url: { name: string }) => [url.name, url]));
+  assert.deepEqual(Object.keys(byName).sort(), ["expo", "signalling", "web"]);
+  assert.match(byName.signalling.local, /^ws:\/\//);
+  assert.match(byName.web.local, /^http:\/\//);
+  assert.equal((yield* Effect.promise(() => fetch(byName.web.local + "/ready"))).status, 200);
+  const log = yield* fs.readFileString(session.log);
+  const services = log.trim().split("\n").map((line: string) => JSON.parse(line));
+  assert.deepEqual(services.map(({ service }: { service: string }) => service), ["signalling", "web", "expo"]);
+  assert.equal(services[1].signaling, byName.signalling.local);
+  assert.equal(services[2].web, byName.web.local);
+  assert.equal(JSON.parse(yield* ok(["stop", "stack", "--json"])).id, session.id);
+}));
+
+integration("foreground HTTP readiness waits for a successful response", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  const source = `
+    import { createServer } from 'node:http';
+    const started = Date.now();
+    const server = createServer((request, response) => {
+      if (request.url === '/redirect') {
+        console.log('/redirect 302');
+        response.writeHead(302, { Location: '/available' }).end();
+      } else if (request.url === '/available') {
+        console.log('/available 204');
+        response.writeHead(204).end();
+      } else {
+        const ready = Date.now() - started >= 400;
+        console.log(ready ? '204' : '404');
+        response.writeHead(ready ? 204 : 404).end();
+      }
+    }).listen(Number(process.env.PORT), '127.0.0.1');
+    setTimeout(() => server.close(), 900);
+  `;
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), `
+version = 1
+[scripts.health.services.web]
+command = ${JSON.stringify(child(source))}
+ports = ["web"]
+readiness = { http = "/ready" }
+
+[scripts.redirect.services.web]
+command = ${JSON.stringify(child(source))}
+ports = ["web"]
+readiness = { http = "/redirect" }
+`);
+
+  const result = yield* invoke(["health"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /204/);
+  assert.match(result.stdout, /404/);
+
+  const redirected = yield* invoke(["redirect"]);
+  assert.equal(redirected.code, 1, redirected.stderr);
+  assert.match(redirected.stderr, /exited during startup/);
+  assert.match(redirected.stdout, /\/redirect 302/);
+  assert.doesNotMatch(redirected.stdout, /\/available 204/);
+}));
+
+integration("config validation, ambiguous detection, early failures, and process-tree cleanup are actionable", Effect.gen(function* () {
+  const { fs, root, invoke, ok } = yield* fixture();
+  const configRoot = join(root, "config");
+  const portRecords = () => fs.readDirectory(join(root, "prex", "ports")).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),
+  );
+  yield* fs.makeDirectory(configRoot, { recursive: true });
+  const badGraph = `
+version = 1
+[scripts.stack.services.api]
+command = ["bun", "-e", "setInterval(() => {}, 1000)"]
+ports = ["api"]
+depends_on = ["web"]
+env = { WEB_URL = "{{url.web}}" }
+[scripts.stack.services.web]
+command = ["bun", "-e", "setInterval(() => {}, 1000)"]
+ports = ["web"]
+depends_on = ["api"]
+env = { API_URL = "{{url.api}}" }
+`;
+  yield* fs.writeFileString(join(configRoot, "prex.toml"), badGraph);
+  const invalid = yield* invoke(["start", "--json", "stack"]);
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stderr, /Abhängigkeitszyklus/);
+  assert.deepEqual(yield* portRecords(), []);
+
+  yield* fs.remove(join(configRoot, "prex.toml"));
+  yield* fs.writeFileString(join(root, "package.json"), JSON.stringify({
+    packageManager: "bun@1.4.4", scripts: { dev: "node dev.mjs" }, dependencies: { vite: "x", next: "x" },
+  }));
+  const ambiguous = yield* invoke(["start", "--json", "--", "bun", "run", "dev"]);
+  assert.equal(ambiguous.code, 1);
+  assert.match(ambiguous.stderr, /mehrdeutig.*vite.*next|mehrdeutig.*next.*vite/i);
+  assert.deepEqual(yield* portRecords(), []);
+
+  yield* fs.writeFileString(join(root, "artisan"), "", { mode: 0o600 });
+  yield* fs.writeFileString(join(root, "composer.json"), JSON.stringify({
+    require: { "laravel/framework": "^12.0" },
+  }));
+  const ambiguousLaravel = yield* invoke(["start", "--json", "web"]);
+  assert.equal(ambiguousLaravel.code, 1);
+  assert.match(ambiguousLaravel.stderr, /mehrdeutig.*laravel-vite.*next/i);
+  assert.deepEqual(yield* portRecords(), []);
+  yield* fs.remove(join(root, "artisan"));
+  yield* fs.remove(join(root, "composer.json"));
+
+  const nextScript = `
+    import { createServer } from 'node:http';
+    const args = process.argv.slice(2);
+    const host = args[args.indexOf('--hostname') + 1];
+    const port = Number(args[args.indexOf('--port') + 1]);
+    console.log(JSON.stringify({ framework: 'next', host, port }));
+    createServer((_request, response) => response.end('next-ready')).listen(port, host);
+  `;
+  yield* fs.writeFileString(join(root, "dev.mjs"), nextScript);
+  yield* fs.writeFileString(join(configRoot, "prex.toml"), 'version = 1\nframework = "next"\n');
+  const overrideResult = yield* invoke(["start", "--name", "override", "--json", "--", "bun", "run", "dev"]);
+  assert.equal(overrideResult.code, 0, overrideResult.stderr);
+  const overrideSession = JSON.parse(overrideResult.stdout);
+  assert.match(yield* fs.readFileString(overrideSession.log), /"framework":"next"/);
+  assert.equal(JSON.parse(yield* ok(["stop", overrideSession.id, "--json"])).id, overrideSession.id);
+  yield* fs.remove(join(configRoot, "prex.toml"));
+  yield* fs.remove(join(root, "package.json"));
+
+  const failure = yield* invoke(["start", "--name", "broken", "--json", "--", "prex-command-that-does-not-exist"]);
+  assert.equal(failure.code, 1);
+  assert.match(failure.stderr, /service "web".*prex-command-that-does-not-exist/i);
+  assert.match(failure.stderr, /PATH/);
+  assert.match(failure.stderr, /Log:/);
+  assert.deepEqual(JSON.parse(yield* ok(["list", "--json"])), []);
+  assert.deepEqual(yield* portRecords(), []);
+
+  const pidFile = join(root, "descendant.pid");
+  const tree = `
+    const { spawn } = require('node:child_process');
+    const fs = require('node:fs');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    fs.writeFileSync(process.env.PREX_TEST_PID_FILE, String(child.pid));
+    Bun.listen({ hostname: '127.0.0.1', port: Number(process.env.PORT), socket: { data() {} } });
+  `;
+  const session = JSON.parse(yield* ok(["start", "--name", "tree", "--json", "--", ...child(tree)], { env: { PREX_TEST_PID_FILE: pidFile } }));
+  const descendant = Number(yield* fs.readFileString(pidFile));
+  assert.ok(descendant > 0);
+  assert.equal(JSON.parse(yield* ok(["stop", session.id, "--json"])).id, session.id);
+  const gone = yield* Effect.promise(async () => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      try { process.kill(descendant, 0); } catch { return true; }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  });
+  assert.equal(gone, true, `descendant process ${descendant} survived prex stop`);
 }));

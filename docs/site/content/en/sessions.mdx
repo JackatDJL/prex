@@ -17,7 +17,9 @@ description: Keep development servers running, inspect their logs, and share a p
 
 | Command | What it does |
 | --- | --- |
-| `prex start --name web web` | Start a configured project script in a worker and register the session. |
+| `prex start web` | Start the detected framework's `dev` script, or a matching project script, in a worker. |
+| `prex start -- bun run dev` | Start a recognized direct framework command in a managed worker. |
+| `prex start -- composer dev` | Start the standard Laravel/Vite services when that stack is detected. |
 | `prex list --json` | List the sessions visible to the current user and state directory. |
 | `prex status web` | Show one session by name or ID. |
 | `prex stop web` | Ask the worker to terminate the session and clean up resources. |
@@ -28,9 +30,9 @@ Use the unique ID from JSON in scripts. A name describes what you are working on
 
 ## Readiness and cleanup
 
-Prex waits for the reserved ports before returning from a background launch. If one of several services never listens, the start can time out. The log path in the error message helps distinguish a crash from a bind mismatch. For a functional check, request an app endpoint after launch. A TCP connection by itself cannot tell you whether the page renders or the expected API handler is loaded.
+Prex reports detection, port allocation, each service start and readiness on stderr. A background launch waits for the configured TCP or HTTP check before returning. Early failures name the service and command and include the session log path. For a functional check, request an app endpoint after launch; readiness only confirms the configured probe.
 
-Stop sessions with Prex so the worker has a chance to release its ports and close any forwarding it owns. If you use an orchestration script to start two processes, make sure it handles shutdown and cleans up both.
+Stop sessions with Prex so the worker can release its ports, close forwarding and terminate every service process group. `--json` writes the session record to stdout; progress and diagnostics stay on stderr.
 
 ## Use Tailscale when you need another device
 

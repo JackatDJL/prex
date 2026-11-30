@@ -24,7 +24,7 @@ Prex coordinates this choice across invocations. It treats the port as an input 
 | Component | Responsibility |
 | --- | --- |
 | Command parser | Resolve CLI flags and preserve the child argument array. |
-| Project loader | Find and expand named scripts, port roles and environment overrides. |
+| Project loader and adapters | Detect common frameworks or expand a named service graph and its environment. |
 | Port allocator | Probe candidate ports and coordinate reservations among Prex processes. |
 | Worker | Run a background session, capture logs and respond to status and stop requests. |
 | Endpoint helpers | Construct local URLs and handle optional Tailscale forwarding and QR output. |
@@ -37,8 +37,8 @@ A process that ignores Prex reservations can claim a port during that handoff. B
 
 A foreground run keeps the terminal attached to your command. A background run starts a separate worker, which reports progress to the launcher and records the session. The registered metadata supports commands such as `list`, `status`, `stop` and `qr`. The registry is per user state directory. It cannot identify a preview launched through a different process manager.
 
-The worker can check TCP readiness for each assigned port. Application-level checks belong in your runner or verification script. Laravel may respond with HTTP 500 even after its socket opens, and a separate Vite dev server has a separate readiness endpoint.
+The worker checks readiness per service. A TOML service can request TCP or HTTP readiness; framework adapters use HTTP probes for Vite and Laravel. Independent services start in dependency order. A failure reports the service, command and log path. Framework detection reads project files at each start and leaves the repository unchanged.
 
 ## What stays with your project
 
-Prex does not isolate databases, filesystem writes or network namespaces. If two worktrees share a database or a cache directory, assigning them different HTTP ports will not separate their data. Configure those paths deliberately. For frameworks that write a port into a shared file, use a per-session file and pass that path to every service that reads or writes it.
+Prex does not isolate databases, arbitrary filesystem writes or network namespaces. If two worktrees share a database or cache directory, assigning them different ports will not separate that data. The Laravel/Vite adapter creates a temporary symlink view with a session-local `public/` directory, which isolates Laravel's default Vite hot file. Other framework-specific files may still need project-level isolation.

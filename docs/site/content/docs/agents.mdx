@@ -10,6 +10,8 @@ npx skills add https://prex.djl.foundation --skill prex
 npx skills add https://prex.djl.foundation --skill prex --global
 ```
 
+In unterstützten Projekten startet `prex start web` das übliche Dev-Script. Alternativ kannst du `prex start -- bun run dev` verwenden. In einem erkannten Laravel/Vite-Projekt startet `prex start -- composer dev` die standardmäßigen Vite- und `php artisan serve`-Befehle. Das projektspezifische `composer dev`-Script und zusätzliche Worker laufen dabei nicht. Weitere Prozesse definierst du in einem TOML-Servicegraphen. Prex liest Manifeste und Konfigurationsdateien bei jedem Start. `framework = ""` aktiviert die Erkennung, ein Frameworkname setzt sie außer Kraft und `"generic"` nutzt nur `PORT`. Für mehrere Prozesse definierst du `[scripts.<name>.services.<service>]`-Tabellen statt eines kopierten Runner-Scripts. Die [Konfigurationsanleitung](/docs/configuration/) beschreibt `depends_on`, Bereitschaftsprüfungen und `{{url.service}}`.
+
 Für einen bestimmten Agenten kannst du beispielsweise `--agent codex` anhängen. Der Skill wird aktiv, wenn du nach einer Preview fragst. Er beschreibt die CLI-Nutzung, die Auswahl des Projekt-Scripts und den Umgang mit laufenden Sessions.
 
 ```sh

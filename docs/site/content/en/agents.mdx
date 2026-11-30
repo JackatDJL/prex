@@ -9,4 +9,6 @@ The Prex skill explains how to start a preview, check its URL and clean it up. T
 npx skills add https://prex.djl.foundation --skill prex
 ```
 
+For a supported framework, agents can start the conventional dev script with `prex start web`, or use a direct command such as `prex start -- bun run dev`. In a detected Laravel/Vite project, `prex start -- composer dev` starts the standard Vite and `php artisan serve` commands; it does not run the project's `composer dev` script or its extra workers. Define additional processes in a TOML service graph. Prex reads manifests and config files on each start. Use `framework = ""` for detection, a framework name to override detection, or `"generic"` for a custom command that only reads `PORT`. For several processes, define `[scripts.<name>.services.<service>]` tables instead of adding a copied runner. The [configuration guide](/en/docs/configuration/) explains `depends_on`, readiness probes and `{{url.service}}` values.
+
 For a checkout with access to the source, use `npx skills add . --skill prex` from the repository root. Ask the agent to read your project's preview instructions before it starts anything. It should report which tool owns the session, the URL that actually responded and the command that stops it. If you have several worktrees open, include the worktree path when comparing results.
