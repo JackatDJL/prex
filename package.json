@@ -13,6 +13,7 @@
     "dist/cli.js",
     "dist/upgrade.js",
     "dist/failure.js",
+    "dist/frameworks.js",
     "dist/integrations.js",
     "dist/ports.js",
     "dist/project-config.js",

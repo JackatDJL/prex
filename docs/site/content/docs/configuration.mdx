@@ -1,71 +1,81 @@
 ---
 title: Konfiguration
-description: Lege den globalen Portbereich und benannte Kommandos für einzelne Projekte fest.
+description: Lass Prex gängige Dev-Server erkennen oder definiere abhängige Services in TOML.
 ---
 
 ## Globaler Portbereich
 
-Prex liest `$XDG_CONFIG_HOME/prex/config.json` und verwendet bei fehlendem `XDG_CONFIG_HOME` den Pfad `~/.config/prex/config.json`. Der Standardbereich ist 41000–41999 inklusive.
+Prex verwendet standardmäßig TCP-Ports 41000–41999. Lege `$XDG_CONFIG_HOME/prex/config.json` an. Ohne `XDG_CONFIG_HOME` verwendet Prex `~/.config/prex/config.json`.
 
 ```json
-{
-  "version": 1,
-  "ports": { "min": 41000, "max": 41999 }
-}
+{ "version": 1, "ports": { "min": 41000, "max": 41999 } }
 ```
 
-## Projekt-Scripts
+Der Bereich sollte genug Platz für alle gleichzeitig laufenden Apps und freie Ausweichports bieten.
 
-<figure className="prex-flow">
-  <figcaption>So kommen Portrollen beim Prozess an</figcaption>
-  <ol role="list">
-    <li>Das Projekt-Script deklariert Portrollen.</li>
-    <li>Prex reserviert einen Port pro Rolle.</li>
-    <li>Der Startbefehl bekommt Ports als Argumente oder Umgebungsvariablen.</li>
-  </ol>
-</figure>
+## Gängige Frameworks starten
 
-Lege `config/prex.toml` im Projektroot an. Prex nimmt die nächstgelegene Konfiguration oberhalb des aktuellen Arbeitsverzeichnisses und führt das benannte Script im zugehörigen Projektroot aus.
+Im Projektroot startet `prex start web` das übliche `dev`-Script aus `package.json`. Diese direkten Varianten funktionieren ebenfalls:
+
+```sh
+prex start -- bun run dev
+prex start -- composer dev
+```
+
+Prex liest bei jedem Start `package.json`, `composer.json`, Framework-Konfigurationsdateien und Laravels `artisan`. Die Erkennung wird weder gespeichert noch in Projektdateien zurückgeschrieben. Mit `framework = ""` in `config/prex.toml` forderst du dieselbe Erkennung ausdrücklich an. Ein Wert wie `"vite"` oder `"next"` setzt sie außer Kraft; `"generic"` verwendet nur `PORT`.
+
+Eingebaute Adapter gibt es für Vite, Next.js, Astro, Nuxt, SvelteKit, Laravel und Laravel mit Vite. Vite bekommt `--host 127.0.0.1 --port <Port> --strictPort`; Next bekommt `--hostname 127.0.0.1 --port <Port>`. Bei Laravel mit Vite startet Prex zuerst Vite und wartet auf `/@vite/client`. Danach startet `php artisan serve` auf einem eigenen Port. Jede Session erhält eine temporäre symlink-basierte Projektansicht mit privatem `public/`-Verzeichnis. So bleibt die standardmäßige Laravel-Hot-Datei pro Session getrennt, ohne getrackte Dateien zu ändern. Der automatische Laravel-Adapter startet Web- und Asset-Server; Queue-Worker und weitere Prozesse kommen in einen TOML-Servicegraphen.
+
+Erkennen die Manifeste mehrere unabhängige Frameworks, stoppt Prex mit einem Hinweis auf `framework`. Bei einem eigenen Kommando in einem erkannten Projekt lässt Prex den Befehl unverändert und setzt generische `PORT`/`PREX_PORT`-Variablen. Beliebige Scripts lassen sich nicht zuverlässig automatisch ableiten.
+
+## Projekt-Scripts definieren
+
+Lege `config/prex.toml` im Projektroot an. Prex sucht vom aktuellen Verzeichnis aufwärts und startet das Script im Verzeichnis der gefundenen Konfiguration.
 
 ```toml
 version = 1
-
-[scripts.signalling]
-ports = ["signalling"]
-command = ["bun", "run", "signalling"]
-env = { SIGNALING_URL = "ws://{{host}}:{{port.signalling}}" }
+framework = ""
 
 [scripts.web]
 ports = ["web"]
-command = ["bun", "run", "dev", "--port", "{{port.web}}"]
+command = ["bun", "run", "dev", "--", "--host", "{{host}}", "--port", "{{port.web}}", "--strictPort"]
 
 [scripts.check]
 command = ["bun", "run", "check"]
 ```
 
-Starte die Scripts mit `prex signalling`, `prex web` oder `prex check`. Zusätzliche Argumente werden angehängt. `prex run -- web` ruft ausdrücklich ein externes Programm namens `web` auf.
+Im Vordergrund startest du ein Script mit `prex web`, als verwaltete Session mit `prex start web`. Bestehende Version-1-Scripts mit `command`, `ports` und `env` bleiben kompatibel.
 
-`ports` enthält bis zu fünf eindeutige Rollen. Prex setzt `{{port.rolle}}` im Befehlsarray und in den String-Werten von `env` ein. `{{host}}` steht für `127.0.0.1`. Jede Rolle wird auch als Variable wie `PREX_PORT_SIGNALLING` übergeben. Ein Script ohne Rollen reserviert keine Ports. Das Signalling-Script muss die URL auswerten, damit es am zugewiesenen Port lauscht.
+## Mehrere Services starten
 
-Einzelne `prex`-Aufrufe haben eigene Reservierungen und Prozessumgebungen. Wenn auch der Webprozess die Signalling-URL braucht, definiere beide Rollen in **einem** Script und übergib beide Werte an einen gemeinsamen Startbefehl.
+Definiere jeden Prozess als benannte Service-Tabelle. Jeder Service kann eigene Ports und Abhängigkeiten deklarieren, sein URL-Schema angeben und auf TCP- oder HTTP-Bereitschaft warten:
 
-## Ein Rezept aus einem festen Port migrieren
+```toml
+version = 1
 
-Beginne mit dem tatsächlichen Startbefehl. Wenn dein bisheriges Rezept `vite --port 5173` lautet, tausche zuerst nur den Port gegen `{{port.web}}` aus und setze `--strictPort`. Ein guter erster Versuch bindet explizit an `{{host}}`. Lass den Start im Vordergrund laufen, bis sowohl die Prex-Ausgabe als auch das Vite-Log denselben Port zeigen.
+[scripts.rosenfold.services.signalling]
+command = ["bun", "run", "signalling"]
+ports = ["signal"]
+scheme = "ws"
+readiness = "tcp"
 
-Wenn das Projekt auch eine API hat, überprüfe die Adresse, die der Browser nutzt. Ein zweiter Port in der Liste startet keine API. Ein gemeinsamer Runner startet beide Dienste und reicht den API-Port an das Frontend weiter. Die Frontend-Konfiguration muss diese Variable wiederum auswerten. Bei Vite sind Variablen mit dem Präfix `VITE_` für Client-Code gedacht. Verwende dafür nur Werte, die im Browser sichtbar sein dürfen, etwa eine lokale URL.
+[scripts.rosenfold.services.web]
+command = ["bun", "run", "dev", "--", "--host", "{{host}}", "--port", "{{port.web}}", "--strictPort"]
+ports = ["web"]
+depends_on = ["signalling"]
+readiness = { http = "/" }
+env = { VITE_SIGNALING_URL = "{{url.signalling}}" }
 
-### Vertrag für einen gemeinsamen Runner
+[scripts.rosenfold.services.expo]
+command = ["bunx", "expo", "start", "--web", "--host", "{{host}}", "--port", "{{port.expo}}"]
+ports = ["expo"]
+depends_on = ["web"]
+readiness = "tcp"
+env = { EXPO_WEB_URL = "{{url.web}}" }
+```
 
-1. Lies die benannten Variablen beim Start und melde fehlende oder ungültige Werte.
-2. Starte den Dienst, von dem der nächste abhängt. Warte auf seine tatsächliche Bereitschaft.
-3. Starte den zweiten Dienst mit dem vollständigen Satz an Adressen.
-4. Halte den Runner aktiv, solange seine Kinder laufen. Reiche SIGTERM weiter und beende die übrigen Prozesse, wenn ein Dienst unerwartet ausfällt.
+Prex reserviert zuerst alle Ports. Danach startet es Services in Abhängigkeitsreihenfolge und wartet jeweils auf die Bereitschaft, bevor abhängige Prozesse starten. Umgebungsvariablen mit aufgelösten Adressen werden vor dem Start übergeben. Beim Stoppen beendet Prex alle Service-Prozessgruppen gemeinsam. Ein Graph kann bis zu fünf eindeutige Portrollen verwenden.
 
-Bei einer Vite-App mit Laravel ist Vite zuerst sinnvoll. Die Hot-Datei muss die neue Asset-Adresse enthalten, bevor Laravel eine Seite mit den Dev-Assets rendert. Eine JSON-API hinter einer SPA kann hingegen zuerst die API starten und auf einen Health-Endpunkt warten.
+`{{host}}` wird durch `127.0.0.1`, `{{port.rolle}}` durch einen zugewiesenen Port und `{{url.service}}` durch die URL des ersten Ports eines Services ersetzt. Für `{{url.andere}}` muss der Service `andere` in `depends_on` aufführen. `readiness` ist entweder `"tcp"` oder `{ http = "/health" }`. Ohne Angabe prüft Prex TCP für alle Ports des Services. `PORT` und `PREX_PORT` beziehen sich auf den ersten Port eines Services. Portrollen erscheinen außerdem als `PREX_PORT_<ROLLE>`, Service-URLs als `PREX_URL_<SERVICE>`.
 
-## Konfiguration gemeinsam nutzen
-
-Lege die TOML-Datei im Repository ab. Sie beschreibt das Startverhalten, unabhängig vom persönlichen Portbereich. Der Bereich in der Benutzerkonfiguration bleibt lokal. Halte Entwicklungsbefehle und Konfiguration zusammen im selben Commit. Sonst können alte Worktrees ein neues Rezept finden, das auf eine noch nicht vorhandene Variable oder ein neues Script verweist.
-
-Wenn ein Projekt mehrere Anwendungsordner hat, entscheide bewusst, wo die Konfiguration liegt. Ein Unterprojekt braucht eine eigene Datei, wenn sein Startverzeichnis und seine Abhängigkeiten sich vom Repo-Root unterscheiden. Prüfe im Session-Eintrag das Arbeitsverzeichnis, wenn ein Script zwar startet, aber die falsche Anwendung lädt.
+Abhängigkeiten müssen existierende Services benennen und dürfen keine Zyklen bilden. `config/prex.toml` bleibt der erweiterte Ausweg für eigene Flags und Startabläufe. Prex übergibt Argumentlisten und wertet keine Shell-Syntax aus.

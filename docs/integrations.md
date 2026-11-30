@@ -1,17 +1,11 @@
-# Integrationen
+# Framework adapters and integrations
 
-`prepareRun` bestimmt die Portanzahl und bereitet profilspezifische Laufzeitdateien vor. Die CLI reserviert die Ports und führt den Befehl mit `{ ...process.env, ...run.environment(ports) }` aus. Sie ruft `dispose()` nach dem Kindprozess auf.
+Prex detects common development stacks at each start from `package.json`, `composer.json`, framework config files and Laravel's `artisan`. Detection is read-only and has no persistent cache. A project can set `framework = ""` for automatic detection, provide a built-in framework name to override it, or use `framework = "generic"` to keep only the generic `PORT` behavior.
 
-## Portfolio mit Laravel und Vite
+Built-in adapters cover Vite, Next.js, Astro, Nuxt, SvelteKit, Laravel and Laravel with Vite. They select each framework's host/port flags, environment and readiness probe. A detected Laravel/Vite app starts Vite first and waits for `/@vite/client`, then starts `php artisan serve` and checks `/up`. The app and Vite process use a temporary symlink view of the project; `artisan` and `bootstrap/app.php` are copied into that view so Laravel resolves `public/` under the session directory. This makes the default `public/hot` path private to that session and leaves tracked project files unchanged. Stop the Prex session to remove the temporary view and terminate both service process groups.
 
-Das Profil `portfolio` reserviert zwei unabhängige Ports in der Reihenfolge `app`, `vite`. Der App-Port wird als `PORT`, `PREX_PORT`, `SERVER_PORT` und `PREX_PORT_APP` ausgegeben. Der Vite-Port wird als `PREX_PORT_2`, `PREX_PORT_VITE` und `HOMEPAGE_PREVIEW_VITE_PORT` ausgegeben. Beide Server binden an `127.0.0.1`.
+The automatic Laravel adapter covers the conventional web server and Vite asset server. It does not infer extra queue workers, log tailers, or arbitrary `composer dev` commands. Define those explicitly with `[scripts.<name>.services.<service>]` tables in `config/prex.toml`.
 
-Kopiere den Beispiel-Runner `examples/portfolio-runner.mjs` in das Portfolio-Projekt, etwa nach `scripts/prex-portfolio-runner.mjs`, und starte ihn so:
+## Legacy portfolio profile
 
-```sh
-prex run --profile portfolio -- node scripts/prex-portfolio-runner.mjs
-```
-
-Im Portfolio-Projekt muss `vite.config.js` `HOMEPAGE_PREVIEW_VITE_PORT`, `HOMEPAGE_PREVIEW_HOST`, `HOMEPAGE_PREVIEW_HOT_FILE` und `HOMEPAGE_PREVIEW_ENV_DIR` verwenden. Setze damit `server.port`, `server.host`, `server.strictPort: true`, `envDir` und die Laravel-Vite-Plugin-Hot-Datei. Der Hot-Dateipfad und das leere Vite-Env-Verzeichnis sind pro Aufruf neu. Dadurch können zwei Worktrees parallel laufen, ohne dieselbe Laravel-Hot-Datei zu beschreiben oder Projekt-Env-Dateien in Vite zu laden. Der Runner nutzt `bun run --no-env-file` zusätzlich zum leeren `envDir`.
-
-Die Startkette ist bewusst explizit: Vite startet zuerst und muss unter `/@vite/client` antworten, bevor Laravel startet. Danach prüft der Runner Laravel unter `/up`. Ein Fehler oder vorzeitiges Ende eines Prozesses beendet den anderen Prozess ebenfalls. Das Profil setzt die Variablen; die Projektkonfiguration muss sie tatsächlich übernehmen. Ein anderes Laravel-Readiness-Endpoint kann im Runner angepasst werden.
+The `portfolio` profile and `examples/portfolio-runner.mjs` remain available for projects already using the older `HOMEPAGE_PREVIEW_*` contract. New Laravel/Vite projects do not need that profile or a copied runner; use `prex start web`, `prex start -- composer dev`, or a TOML service graph instead. The profile is maintained for compatibility and is not the path for new framework support.

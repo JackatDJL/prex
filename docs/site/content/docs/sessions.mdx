@@ -19,15 +19,16 @@ description: Starte Previews im Vordergrund oder Hintergrund und teile ihre Adre
 prex run -- bun run dev
 prex start --name frontend -- bun run dev
 prex start web
+prex start -- composer dev
 prex list
 prex status frontend --json
 prex stop frontend
 prex stop-all
 ```
 
-`run` bleibt im Vordergrund und beendet den gestarteten Befehl bei einem Signal wie Strg+C. `start` läuft im Hintergrund weiter. Es wartet bis zu 30 Sekunden, bis alle reservierten Ports auf Loopback TCP-Verbindungen annehmen, und gibt dann die Session-ID, URLs und den privaten Pfad zur Logdatei aus. Benannte Projekt-Scripts wie `web` funktionieren auch mit `start`. Wenn mehrere Sessions denselben Namen haben, verwende die ID aus `prex list`.
+`run` bleibt im Vordergrund und beendet den gestarteten Prozessbaum bei einem Signal wie Strg+C. `start` läuft im Hintergrund weiter. Es wartet auf die konfigurierten TCP- oder HTTP-Checks und gibt dann die Session-ID, Service-URLs und den privaten Pfad zur Logdatei aus. `prex start web` verwendet bei passendem Framework automatisch das übliche `dev`-Script oder löst ein TOML-Script auf. Wenn mehrere Sessions denselben Namen haben, verwende die ID aus `prex list`.
 
-`--json` liefert ein JSON-Dokument auf stdout. Im Vordergrund schreibt der Kindprozess seine Ausgaben bei `--json` nach stderr. Im Hintergrund stehen sie in der Logdatei. `list` und `stop-all` liefern Arrays. Die ausgegebenen URLs verwenden HTTP und setzen voraus, dass dein Server HTTP spricht. Ein TCP-Port kann auch für andere Protokolle verwendet werden.
+Während Erkennung, Portvergabe, Start und Bereitschaft zeigt Prex Fortschritt auf stderr. Ein früher Fehler nennt Service, Befehl und Logdatei. `--json` liefert genau ein JSON-Dokument auf stdout; Fortschritt und Diagnosen bleiben auf stderr. Im Hintergrund stehen die Kindprozess-Ausgaben in der Logdatei. `list` und `stop-all` liefern Arrays. URL-Schemas folgen der TOML-Servicekonfiguration.
 
 ## Im Tailnet öffnen
 

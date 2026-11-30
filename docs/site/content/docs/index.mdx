@@ -5,31 +5,33 @@ description: Starte deinen Dev-Server auf einem freien Port und öffne die ausge
 
 ## Vom Projekt zum Preview
 
-Wechsle in dein Projektverzeichnis und setze `prex run --` vor deinen üblichen Startbefehl. Das Beispiel verwendet einen Next.js-Dev-Server, der den zugewiesenen Port aus `PORT` liest.
+In einem unterstützten Projekt startet `prex start web` das übliche `dev`-Script. Prex erkennt gängige Frameworks und setzt passende Host- und Port-Flags.
 
 <figure className="prex-flow">
   <figcaption>Ein Start in drei Schritten</figcaption>
   <ol role="list">
     <li>Prex reserviert einen freien Port.</li>
-    <li>Dein Dev-Server liest den Port aus <code>PORT</code>.</li>
+    <li>Ein Framework-Adapter übergibt den Port, oder ein generischer Server liest <code>PORT</code>.</li>
     <li>Du öffnest die ausgegebene URL.</li>
   </ol>
 </figure>
 
 ```sh
-prex run -- npm run dev
+prex start web
+prex start -- bun run dev
+prex start -- composer dev
 ```
 
-Beende den Vordergrundlauf mit Ctrl+C. Fehlt dir die CLI noch, findest du die Einrichtung unter [Installation](/docs/installation/). Erwartet dein Framework den Port als Argument, verwende ein [Projekt-Script](/docs/configuration/).
+Öffne die ausgegebene URL im Browser. Fehlt dir die CLI noch, findest du die Einrichtung unter [Installation](/docs/installation/). Mit `prex run -- bun run dev` bleibt der Server im Vordergrund am Terminal. Eigene Befehle und mehrere Services beschreibt die [Konfiguration](/docs/configuration/).
 
 ## Das Preview wiederfinden
 
 Starte den Befehl als benannte Session, wenn das Preview unabhängig vom Terminal laufen soll.
 
 ```sh
-prex start --name web -- npm run dev
+prex start --name web web
 prex list
 prex stop web
 ```
 
-Unter [Sessions](/docs/sessions/) findest du Statusabfrage, Logs und Freigabe im Tailnet. Die [Architektur](/docs/architecture/) erklärt, wann Prex einen Port reserviert und wieder freigibt.
+Prex wartet auf die Bereitschaft des Frameworks und gibt Service-URLs aus. Unter [Sessions](/docs/sessions/) findest du Statusabfrage, Logs und Freigabe im Tailnet. Die [Architektur](/docs/architecture/) erklärt, wann Prex Ports reserviert und den gesamten Prozessbaum beendet.

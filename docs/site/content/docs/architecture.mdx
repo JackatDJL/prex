@@ -30,7 +30,7 @@ Prex macht die Portwahl zum Teil des Startvorgangs. Du deklarierst, wie viele Se
 
 ### Eingabe auflösen
 
-Bei `prex run -- npm run dev` ist alles nach `--` der Kindbefehl. Prex ergänzt keine beliebigen Framework-Flags. Bei `prex web` sucht Prex in den übergeordneten Ordnern nach `config/prex.toml` und löst `web` dort auf. Der nächste Treffer bestimmt das Projektverzeichnis. Das ist in Monorepos wichtig: Eine Unteranwendung mit eigener Konfiguration kann andere Ports und Befehle definieren als das Repo im Ganzen.
+Bei `prex run -- bun run dev` ist alles nach `--` der Kindbefehl. Erkennt Prex dabei ein gängiges Framework, setzt der Adapter die passenden Port- und Host-Flags. Eigene Scripts werden nicht beliebig erraten; ohne passenden Adapter bleibt es beim generischen `PORT`. `prex web` sucht zuerst in übergeordneten Verzeichnissen nach `config/prex.toml`; andernfalls kann `web` das erkannte `dev`-Script starten. Der nächste TOML-Treffer bestimmt das Projektverzeichnis.
 
 Ein Projekt-Script kann mehrere Ports mit Rollen versehen. Damit wird aus einer anonymen Position ein Name wie `app` oder `vite`. Du kannst dieselbe Rolle in Argumenten und in Umgebungsvariablen referenzieren. Beispiel: Das Backend bindet an den App-Port und Vite erhält dieselbe URL als erlaubten Origin. Beides kommt aus demselben Startvorgang.
 
@@ -54,7 +54,7 @@ Der Socket muss geschlossen werden, bevor dein eigener Server denselben Port bin
 
 Im Vordergrund bleiben Ein- und Ausgabe an deinem Terminal. Das ist beim ersten Start am praktischsten, weil du Fehlermeldungen sofort siehst. Wähle den Vordergrund auch für Programme, die während der Ausführung Eingaben erwarten.
 
-Mit `prex start` startet Prex einen separaten Worker und schreibt die Ausgabe in ein Session-Log. Der Starter wartet auf eine Rückmeldung des Workers, bevor er URLs ausgibt. Startet dein Befehl mehrere Dienste, müssen diese die reservierten Ports tatsächlich öffnen. Ein bindender Port beweist dabei lediglich TCP-Erreichbarkeit. Prüfe für einen Anwendungstest zusätzlich die konkrete HTTP-Route, etwa `/up` oder `/@vite/client`.
+Mit `prex start` startet Prex einen separaten Worker und schreibt die Prozessausgabe in ein Session-Log. Fortschritt erscheint auf stderr. Der Worker prüft die konfigurierte TCP- oder HTTP-Bereitschaft jedes Services, bevor abhängige Prozesse starten und bevor Prex die Session meldet. Bei eigener Konfiguration verwendest du `readiness = "tcp"` oder `readiness = { http = "/health" }`.
 
 Pro Session speichert Prex Name, ID, Projektverzeichnis, URLs, Startzeit und Logpfad. `prex list` zeigt diesen Bestand. Für ein Tool, das nebenbei im selben Worktree läuft, gibt es keinen Eintrag. Verwende in Automatisierung die eindeutige ID aus `--json`, besonders wenn mehrere Worktrees denselben Session-Namen verwenden.
 
@@ -65,8 +65,8 @@ Verwende `prex stop <id>`, damit der Worker den Kindprozess und seine eigenen Re
 ## Grenzen des Modells
 
 - Loopback teilt dein Preview nicht mit anderen Geräten. Für andere Geräte im Tailnet musst du Tailscale bewusst aktivieren.
-- Eine Portrolle beschreibt einen Port. Sie startet keinen zweiten Prozess. Ein gemeinsamer Runner muss die Dienste selbst starten und aufräumen.
-- Eigene Dateien wie Datenbanken, Hot-Dateien und Caches brauchen weiterhin pro Worktree oder Session passende Pfade.
+- Ein Servicegraph startet mehrere Prozesse in Abhängigkeitsreihenfolge und beendet ihre Prozessgruppen gemeinsam. Benutzerdefinierte Worker und externe Ressourcen musst du dennoch selbst beschreiben.
+- Datenbanken und Caches brauchen weiterhin pro Worktree oder Session passende Pfade. Die Laravel/Vite-Automatik trennt Laravels standardmäßige Hot-Datei über eine temporäre Projektansicht.
 - Eine laufende Session kann über eine ältere Binary gestartet worden sein. Beim Upgrade wird die Binary für zukünftige Aufrufe ersetzt. Die laufenden Dienste behalten ihren Prozesszustand.
 
 ## Welche Stelle solltest du zuerst prüfen?

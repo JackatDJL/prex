@@ -5,35 +5,37 @@ description: Start a local development server on a port chosen by Prex.
 
 ## From project to preview
 
-In your project directory, put `prex run --` in front of your usual launch command. This example uses a Next.js dev server, which reads the assigned port from `PORT`.
+In a supported project, start the usual `dev` script with `prex start web`. Prex detects common framework defaults and supplies their host and port flags.
 
 <figure className="prex-flow">
   <figcaption>A launch in three steps</figcaption>
   <ol role="list">
     <li>Prex reserves a free port.</li>
-    <li>Your dev server reads the port from <code>PORT</code>.</li>
+    <li>A framework adapter passes the assigned port, or a generic server reads <code>PORT</code>.</li>
     <li>You open the printed URL.</li>
   </ol>
 </figure>
 
 ```sh
-prex run -- npm run dev
+prex start web
+prex start -- bun run dev
+prex start -- composer dev
 ```
 
-Open the printed URL in your browser. If the CLI is missing, see [installation](/en/docs/installation/). Press Ctrl+C to stop it. When integrating your real app, find the flag or variable it accepts and pass the assigned port there. For recipes, see [configuration](/en/docs/configuration/).
+Open the printed URL in your browser. If the CLI is missing, see [installation](/en/docs/installation/). Use the foreground form `prex run -- bun run dev` when you want the server attached to the terminal. For custom commands and multi-service projects, see [configuration](/en/docs/configuration/).
 
 ## Keep it running
 
 Run the command in a named session to keep it running independently of your terminal.
 
 ```sh
-prex start --name web -- npm run dev
+prex start --name web web
 prex list
 prex status web
 prex stop web
 ```
 
-The first command waits for the port to open and prints a URL. The second shows sessions for the same user and state directory. The third gives details about this session, including its log. The last command asks the worker to shut it down.
+The first command waits for framework readiness and prints the service URLs. The second shows sessions for the same user and state directory. The third gives details about this session, including its log. The last command stops the full process tree.
 
 ## Where to go next
 

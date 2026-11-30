@@ -5,7 +5,7 @@ description: Leere Session-Listen, falsche Ports, Startfehler und Tailscale unte
 
 ## Die Anwendung läuft, aber die Liste ist leer
 
-`prex list` liest die von Prex gestarteten Hintergrund-Sessions für deinen Benutzer. Es durchsucht keine Betriebssystemprozesse und übernimmt keine Session eines anderen Preview-Managers. `prex run` startet im Vordergrund und bleibt ebenfalls aus der Liste. Verwende für einen dauerhaften Eintrag `prex start --name <name> -- <befehl>`.
+`prex list` liest die von Prex gestarteten Hintergrund-Sessions für deinen Benutzer. Es durchsucht keine Betriebssystemprozesse und übernimmt keine Session eines anderen Preview-Managers. `prex run` startet im Vordergrund und bleibt ebenfalls aus der Liste. Verwende für einen dauerhaften Eintrag `prex start --name <name> -- <befehl>` oder `prex start web`.
 
 Wenn der richtige Startbefehl verwendet wurde, vergleiche zuerst Benutzer und `XDG_STATE_HOME` in den beiden Terminals. Ein Container, SSH-Host oder ein anderer Unix-Benutzer hat in der Regel einen eigenen Zustandsspeicher. Führe `prex list --json` in derselben Umgebung aus, in der du die Session gestartet hast. Die Ausgabe zeigt auch das Arbeitsverzeichnis und macht ähnlich benannte Starts unterscheidbar.
 
@@ -23,13 +23,13 @@ Starte zuerst im Vordergrund. Dann kannst du die Prex-Ausgabe mit der Ausgabe de
 prex run -- node -p 'process.env.PREX_PORT'
 ```
 
-Die Ausgabe zeigt, dass die Variable im Kindprozess existiert. Ein beliebiger Server liest sie nicht automatisch. Wenn das Framework seinen Port nur über Argumente akzeptiert, setze ihn im Projekt-Script direkt auf `{{port.web}}`. Wenn du einen Wrapper verwendest, lies `PREX_PORT` im Wrapper aus und übergib ihn dort an den eigentlichen Prozess.
+Die Ausgabe zeigt, dass die Variable im Kindprozess existiert. Ein eigener Server liest sie nicht automatisch. Für erkannte Frameworks setzt Prex passende Host- und Port-Flags. Bei einem eigenen Kommando muss der Server `PORT` oder `PREX_PORT` lesen; für spezielle Abläufe verwende `config/prex.toml`.
 
 Prüfe auch den Host. `127.0.0.1` ist IPv4-Loopback. Ein Dienst, der ausschließlich auf `::1` lauscht, kann auf derselben Portnummer erreichbar sein, ohne auf die von Prex ausgegebene IPv4-Adresse zu antworten. Verwende im Startbefehl einen expliziten Host, wenn die Voreinstellung des Frameworks unklar ist.
 
 ## Der Start wartet oder bricht ab
 
-Eine Hintergrund-Session wartet beim Start auf Ports. Prüfe das Log, dessen Pfad Prex beim Fehler ausgibt. Zwei häufige Fälle sehen von außen ähnlich aus:
+Eine Hintergrund-Session wartet beim Start auf konfigurierte TCP- oder HTTP-Bereitschaft. Prex zeigt Fortschritt auf stderr. Prüfe das Log, dessen Pfad Prex beim Fehler ausgibt. Zwei häufige Fälle sehen von außen ähnlich aus:
 
 | Beobachtung | Nächster Schritt |
 | --- | --- |
@@ -38,7 +38,7 @@ Eine Hintergrund-Session wartet beim Start auf Ports. Prüfe das Log, dessen Pfa
 | TCP ist offen, Browser zeigt einen Fehler | HTTP-Status und Anwendungslog prüfen. Eine offene Verbindung kann auch HTTP 500 liefern. |
 | Ein Port kann nicht reserviert werden | Konfigurierten Bereich, parallel laufende Starts und belegte Ports prüfen. |
 
-Bei einem Start mit zwei Rollen reicht es nicht, wenn nur die App lauscht. Wird Vite optional gestartet, braucht der entsprechende Startbefehl entweder beide aktiven Prozesse oder eine eigene Ein-Port-Konfiguration. Hintergrundprozesse sollten außerdem keine blockierenden Fragen an ein Terminal stellen.
+Bei einem Servicegraphen müssen alle Abhängigkeiten ihre Bereitschaft melden, bevor abhängige Prozesse starten. Hintergrundprozesse sollten außerdem keine blockierenden Fragen an ein Terminal stellen.
 
 ## Portbereich zu klein
 
@@ -48,7 +48,7 @@ Verwende zum Eingrenzen zuerst eine einzelne Rolle. Wenn diese klappt, erhöhe d
 
 ## Die App lädt, aber CSS oder HMR fehlen
 
-Wenn Laravel die Seite rendert, prüfe als Nächstes die Vite-Adresse, die im HTML steckt. Ein Worktree kann eine alte Hot-Datei enthalten, die auf einen anderen Vite-Server verweist. Nutze bei parallelen Läufen einen eigenen Hot-Dateipfad pro Session und gib ihn an Laravel und Vite weiter. Danach prüfe `/@vite/client` direkt am erwarteten Port. Der HTTP-Status der Hauptseite sagt nichts über diese zweite Anfrage aus.
+Wenn Laravel die Seite rendert, prüfe als Nächstes die Vite-Adresse, die im HTML steckt. Der Laravel/Vite-Adapter isoliert die standardmäßige Hot-Datei pro Session. Eigene Servicegraphen brauchen eventuell eine projektspezifische Lösung. Prüfe `/@vite/client` direkt am erwarteten Port. Der HTTP-Status der Hauptseite sagt nichts über diese zweite Anfrage aus.
 
 HMR benötigt zusätzlich eine Verbindung zum Vite-Server. Wenn du über eine Weiterleitung zugreifst, prüfe, ob der Browser die veröffentlichte Adresse und den passenden Port verwendet. Eine vom Desktop erreichbare Loopback-Adresse ist auf dem Mobilgerät eine andere Maschine.
 

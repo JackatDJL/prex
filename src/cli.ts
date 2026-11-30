@@ -14,19 +14,20 @@
  * (at your option) any later version.
  */
 
-import { Cause, Effect, Exit, LogLevel, Logger, Option, References, Tracer } from "effect";
+import { Cause, Effect, Exit, FileSystem, LogLevel, Logger, Option, References, Tracer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { FetchHttpClient } from "effect/http";
 import { BunServices } from "@effect/platform-bun";
+import { createConnection } from "node:net";
 import { asError, attempt, task } from "./failure.js";
 import { compiled, upgrade } from "./upgrade.js";
-import { createConnection } from "node:net";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { prepareRun } from "./integrations.js";
 import { reservePorts } from "./ports.js";
-import { findProjectScript } from "./project-config.js";
-import { endpoints, serveTailnet, renderQr, printQr } from "./endpoints.js";
+import { createFrameworkPlan, createLaravelProjectOverlay, isFrameworkCommand, resolveFramework } from "./frameworks.js";
+import { loadProjectConfig, type ExpandedService, type ProjectService } from "./project-config.js";
+import { serveTailnet, renderQr, printQr } from "./endpoints.js";
 import { listSessions, runSession, selectSession, startSession, stopSession, type Endpoint, type Session } from "./sessions.js";
 
 export interface CliOptions {
@@ -43,16 +44,27 @@ export interface CliOptions {
 }
 
 const usage = `Usage:
-  prex <script> [arguments…] (config/prex.toml)
+  prex <script> [arguments…] (config/prex.toml or detected framework)
   prex [--ports N] [--profile NAME] <program> [arguments…]
   prex run [--ports N] [--profile NAME] -- <program> [arguments…]
 
-  prex start [--name NAME] [options] <script> [arguments…]
+  prex start [--name NAME] [options] <script|web> [arguments…]
   prex start [options] -- <program> [arguments…]
   prex status|stop [NAME|ID] [--json]
   prex list|stop-all [--json]
   prex upgrade [--stable | --nightly]
   prex qr|qri [NAME|ID|URL] [-i|--image] [--json]
+
+Project startup:
+  prex start web                 Use a matching TOML script or detect a dev server
+  prex start -- bun run dev      Adapt a recognized framework command
+  prex start -- composer dev    Start the detected Laravel/Vite pair
+
+Set framework = "" in config/prex.toml to detect from project files, or set a
+framework name to override detection. Use "generic" for PORT-only behavior.
+For multiple processes, define [scripts.<name>.services.<service>] tables with
+command, ports, depends_on, env, scheme, and readiness fields. See:
+https://prex.djl.foundation/docs/configuration/
 
 Options:
   -t, --tailscale  Forward reserved ports with private Tailscale Serve
@@ -142,28 +154,92 @@ function signalExitCode(signal: NodeJS.Signals): number {
   return 128 + (osConstants.signals[signal] ?? 0);
 }
 
-function waitForPorts(ports: readonly number[]) {
+function serviceUrl(service: ExpandedService, port: number): string {
+  return `${service.scheme}://127.0.0.1:${port}`;
+}
+
+function serviceEndpoints(services: readonly ExpandedService[], tailnetHost?: string): Endpoint[] {
+  const priority = (name: string) => name === "web" ? 0 : name === "app" ? 1 : 2;
+  return services.flatMap((service) => service.ports.map((port) => ({
+    name: service.name,
+    scheme: service.scheme,
+    port,
+    local: serviceUrl(service, port),
+    ...(tailnetHost ? { tailscale: `${service.scheme}://${tailnetHost}:${port}` } : {}),
+  }))).sort((a, b) => priority(a.name ?? "") - priority(b.name ?? ""));
+}
+
+function probeTcp(port: number) {
+  return Effect.callback<boolean>((resume) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.setTimeout(500, () => socket.destroy());
+    socket.once("connect", () => { resume(Effect.succeed(true)); socket.destroy(); });
+    socket.once("error", () => resume(Effect.succeed(false)));
+    socket.once("close", () => resume(Effect.succeed(false)));
+    return Effect.sync(() => { socket.destroy(); });
+  });
+}
+
+function probeHttp(url: string) {
+  return Effect.promise(() => (async () => {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(750) });
+      await response.body?.cancel();
+      return response.status < 500;
+    } catch { return false; }
+  })());
+}
+
+function serviceExitError(service: ExpandedService, child: Bun.Subprocess) {
+  return task(() => child.exited).pipe(Effect.flatMap((code) => Effect.fail(new Error(
+    `Service "${service.name}" exited during startup (${code}): ${service.command.join(" ")}. Startbefehl vorzeitig beendet (${code}). Check the command and its project dependencies; see the Prex session log for output.`,
+  ))));
+}
+
+function waitForReadiness(
+  service: ExpandedService,
+  report: (message: string) => void,
+  activeChildren: () => readonly { service: ExpandedService; child: Bun.Subprocess }[],
+) {
   return Effect.gen(function* () {
-    let pending = [...ports];
-    while (pending.length) {
-      const results = yield* Effect.forEach(pending, (port) => Effect.callback<boolean>((resume) => {
-        const socket = createConnection({ host: "127.0.0.1", port });
-        socket.setTimeout(300, () => socket.destroy());
-        socket.once("connect", () => {
-          resume(Effect.succeed(true));
-          socket.destroy();
-        });
-        socket.once("error", () => resume(Effect.succeed(false)));
-        socket.once("close", () => resume(Effect.succeed(false)));
-        return Effect.sync(() => { socket.destroy(); });
-      }), { concurrency: "unbounded" });
-      pending = pending.filter((_, index) => !results[index]);
-      if (pending.length) yield* Effect.sleep(100);
+    if (service.ports.length === 0 && !service.readiness) return;
+    const readiness = service.readiness ?? { kind: "tcp" as const };
+    if (service.ports.length === 0) return yield* Effect.fail(new Error(`Service "${service.name}" has readiness configured but no port.`));
+    const targets = service.ports.map((port) => readiness.kind === "http"
+      ? `http://127.0.0.1:${port}${readiness.path}`
+      : `127.0.0.1:${port}`);
+    report(`Waiting for ${service.name} readiness at ${targets.join(", ")}`);
+    const started = Date.now();
+    let nextNotice = 8_000;
+    while (Date.now() - started < 30_000) {
+      const results = yield* Effect.forEach(service.ports, (port) => readiness.kind === "http"
+        ? probeHttp(`http://127.0.0.1:${port}${readiness.path}`)
+        : probeTcp(port), { concurrency: "unbounded" });
+      if (results.every(Boolean)) return;
+      const elapsed = Date.now() - started;
+      if (elapsed >= nextNotice) {
+        report(`Still waiting for ${service.name} (${Math.floor(elapsed / 1000)}s)`);
+        nextNotice += 8_000;
+      }
+      const exits = activeChildren().map(({ service: running, child }) => serviceExitError(running, child));
+      if (exits.length) {
+        const exited = exits.reduce((left, right) => Effect.raceFirst(left, right));
+        yield* Effect.raceFirst(Effect.sleep(250), exited);
+      } else {
+        yield* Effect.sleep(250);
+      }
     }
-  }).pipe(
-    Effect.timeoutOrElse({ duration: "30 seconds", orElse: () =>
-      Effect.fail(new Error(`Server lauscht noch nicht auf: ${ports.join(", ")}.`)) }),
-  );
+    return yield* Effect.fail(new Error(`Service "${service.name}" did not become ready within 30 seconds at ${targets.join(", ")}. Check its bind address, port flags, and startup output.`));
+  });
+}
+
+function withHeartbeat<A, E, R>(operation: Effect.Effect<A, E, R>, report: (message: string) => void, message: string) {
+  return Effect.scoped(Effect.gen(function* () {
+    yield* Effect.forkScoped(Effect.forever(Effect.sleep("8 seconds").pipe(
+      Effect.tap(() => Effect.sync(() => report(message))),
+    )));
+    return yield* operation;
+  }));
 }
 
 function termination(background?: AbortSignal) {
@@ -191,89 +267,166 @@ function termination(background?: AbortSignal) {
 const run = Effect.fn("run")(function* (
   options: CliOptions,
   named: boolean,
-  background?: { signal: AbortSignal; ready: (urls: Endpoint[], cwd: string) => Effect.Effect<void, Error> },
+  background?: {
+    signal: AbortSignal;
+    ready: (urls: Endpoint[], cwd: string) => Effect.Effect<void, Error>;
+    progress: (message: string) => void;
+  },
 ) {
   let exitSignal: NodeJS.Signals = "SIGTERM";
   const lifecycle = Effect.gen(function* () {
     const { command, profile, count } = options;
-    const script = named && !profile && !options.external && /^[a-zA-Z0-9_-]+$/.test(command[0])
-      ? yield* findProjectScript(process.cwd(), command[0])
+    const report = (message: string) => {
+      if (background) background.progress(message);
+      else if (process.stderr.isTTY) process.stderr.write(`Prex: ${message}\n`);
+    };
+    report("Reading project settings and detecting framework");
+    const scriptName = named && !profile && !options.external && /^[a-zA-Z0-9_-]+$/.test(command[0])
+      ? command[0]
       : undefined;
-    if (script && count !== undefined && count !== script.count) {
-      return yield* Effect.fail(new Error("Das Projekt-Script legt seine Portanzahl fest."));
+    const project = yield* withHeartbeat(
+      loadProjectConfig(process.cwd(), scriptName), report, "Still reading project settings",
+    );
+    const script = project.script;
+    const framework = script || profile ? undefined : yield* withHeartbeat(
+      resolveFramework(project.cwd, project.framework), report, "Still detecting framework from project files",
+    );
+    if (framework) report(`Detected framework: ${framework}`);
+    const webAlias = named && !options.external && command[0] === "web";
+    const frameworkOverride = Boolean(project.framework?.trim());
+    const useFramework = Boolean(framework && (frameworkOverride || webAlias || isFrameworkCommand(command, framework)));
+    if (framework && !useFramework) report("Using generic PORT for this custom command");
+
+    let cwd = project.cwd;
+    let projectRoot = project.cwd;
+    let portRoles: string[];
+    let expand: (ports: readonly number[]) => ExpandedService[];
+    let overlay = false;
+
+    if (script) {
+      portRoles = [...script.portRoles];
+      if (count !== undefined && count !== portRoles.length) {
+        return yield* Effect.fail(new Error("Das Projekt-Script legt seine Portanzahl fest."));
+      }
+      expand = (ports) => script.expand(ports, command.slice(1));
+    } else if (profile) {
+      const prepared = yield* prepareRun({ cwd, profile, count, command });
+      portRoles = Array.from({ length: prepared.count }, (_value, index) => `profile_${index + 1}`);
+      expand = (ports) => [{
+        name: profile,
+        command: prepared.command,
+        ports,
+        dependsOn: [],
+        environment: prepared.environment(ports),
+        readiness: undefined,
+        scheme: "http",
+      }];
+    } else if (framework && useFramework) {
+      const selectedCommand = webAlias ? [] : command;
+      const extraArgs = webAlias ? command.slice(1) : [];
+      const plan = yield* createFrameworkPlan(project.cwd, framework, selectedCommand, extraArgs);
+      portRoles = [...plan.portRoles];
+      overlay = plan.projectOverlay;
+      cwd = plan.cwd;
+      projectRoot = plan.projectRoot;
+      if (count !== undefined && count !== portRoles.length) {
+        return yield* Effect.fail(new Error(`Framework ${framework} requires ${portRoles.length} reserved port(s).`));
+      }
+      expand = (ports) => expandFrameworkServices(plan.services, portRoles, ports);
+    } else {
+      portRoles = Array.from({ length: count ?? 1 }, (_value, index) => `port_${index + 1}`);
+      expand = (ports) => {
+        const environment: NodeJS.ProcessEnv = {
+          PREX_HOST: "127.0.0.1",
+          ...(ports[0] === undefined ? {} : { PORT: String(ports[0]), PREX_PORT: String(ports[0]) }),
+        };
+        ports.forEach((port, index) => { environment[`PREX_PORT_${index + 1}`] = String(port); });
+        return [{ name: "web", command, ports, dependsOn: [], environment, readiness: undefined, scheme: "http" }];
+      };
     }
-    const cwd = script?.cwd ?? process.cwd();
-    const prepared = script?.count === 0 ? undefined : yield* prepareRun({
-      cwd, profile, count: script?.count ?? count, command,
-    });
-    const reservation = prepared ? yield* reservePorts(prepared.count) : undefined;
-    const ports = reservation?.ports ?? [];
-    yield* Effect.logDebug("Reserved preview ports", ports);
-    if (!ports.length && (options.tailscale || options.qr || options.image)) {
+
+    if (portRoles.length > 5) return yield* Effect.fail(new Error("Ein Prex-Start kann höchstens fünf Ports reservieren."));
+    const serviceCount = portRoles.length;
+    if (serviceCount === 0 && (options.tailscale || options.qr || options.image)) {
       return yield* Effect.fail(new Error("Diese Option benötigt mindestens einen Port."));
     }
+    report(`Reserving ${serviceCount} port(s)`);
+    const reservation = serviceCount ? yield* withHeartbeat(
+      reservePorts(serviceCount), report, "Still reserving free ports",
+    ) : undefined;
+    const ports = reservation?.ports ?? [];
+    yield* Effect.logDebug("Reserved preview ports", ports);
+    const services = expand(ports);
+    if (services.reduce((total, service) => total + service.ports.length, 0) !== ports.length) {
+      return yield* Effect.fail(new Error("Service graph port assignments do not match the reserved ports."));
+    }
     const tailnet = options.tailscale ? yield* serveTailnet(ports) : undefined;
-    const urls = endpoints(ports, tailnet?.host);
-    const expanded = script?.expand(ports, command.slice(1));
-    const childCommand = expanded?.command ?? prepared?.command ?? command;
-    const env = { ...process.env, ...prepared?.environment(ports), ...expanded?.environment };
+    const urls = serviceEndpoints(services, tailnet?.host);
     if (reservation) yield* reservation.releaseProbes;
 
-    const ownGroup = Boolean(background) || !process.stdin.isTTY;
-    const spawnOptions = {
-      cwd, env, detached: ownGroup, stdin: "inherit",
-      stdout: options.json && !background ? 2 : "inherit",
-      stderr: "inherit",
-    } as const;
-    const child = yield* Effect.acquireRelease(attempt(() => {
-      try {
-        return Bun.spawn([...childCommand], spawnOptions);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOEXEC") throw error;
-        const [program, ...args] = childCommand;
-        const scriptPath = program.includes("/") ? program : Bun.which(program, { cwd, PATH: env.PATH }) ?? program;
-        return Bun.spawn(["/bin/sh", scriptPath, ...args], spawnOptions);
-      }
-    }), (child) => Effect.gen(function* () {
-      const send = (signal: NodeJS.Signals) => {
-        if (!ownGroup) {
-          if (child.exitCode === null && child.signalCode === null) child.kill(signal);
-          return;
-        }
-        try {
-          process.kill(-child.pid, signal);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-        }
-      };
-      if (child.exitCode === null && child.signalCode === null) {
-        yield* Effect.sync(() => send(exitSignal));
-        yield* task(() => child.exited).pipe(
-          Effect.timeoutOption("3 seconds"), Effect.interruptible, Effect.ignore,
-        );
-      }
-      yield* Effect.sync(() => send("SIGKILL"));
-      yield* Effect.promise(() => child.exited);
-    }));
-    const result = task(() => child.exited).pipe(Effect.map((code) => {
-      const signal = child.signalCode;
-      return typeof signal === "string" ? signalExitCode(signal) : typeof signal === "number" ? 128 + signal : code;
-    }));
-
-    if (background) {
-      yield* Effect.raceFirst(
-        waitForPorts(ports).pipe(Effect.andThen(background.ready(urls, cwd))),
-        result.pipe(Effect.flatMap((code) => Effect.fail(new Error(`Startbefehl vorzeitig beendet (${code}).`)))),
+    let serviceCwd = cwd;
+    if (overlay) {
+      const fs = yield* FileSystem.FileSystem;
+      const runtime = yield* fs.makeTempDirectoryScoped({ prefix: "prex-laravel-" });
+      serviceCwd = yield* withHeartbeat(
+        createLaravelProjectOverlay(projectRoot, `${runtime}/project`), report, "Still preparing the Laravel session overlay",
       );
-    } else {
-      if (!options.json) printUrls(urls, true);
-      const qr = options.qr || options.image ? yield* renderQr(preferredUrl(urls), Boolean(options.image)) : undefined;
-      if (options.json) process.stdout.write(JSON.stringify({ urls, ...qr }) + "\n");
-      else if (qr) printQr(qr, process.stderr);
+      report("Created session-local Laravel/Vite runtime overlay");
     }
-    return yield* tailnet ? Effect.raceFirst(result, tailnet.closed) : result;
-  });
 
+    const children: Array<{ service: ExpandedService; child: Bun.Subprocess }> = [];
+    yield* Effect.acquireRelease(Effect.sync(() => children), (running) => stopServiceGroups(running, exitSignal));
+    const runServices = Effect.gen(function* () {
+      for (const service of services) {
+        report(`Starting ${service.name}: ${service.command.join(" ")}`);
+        const env = { ...process.env, ...service.environment };
+        const spawnOptions = {
+          cwd: serviceCwd, env, detached: true, stdin: "inherit",
+          stdout: options.json && !background ? 2 : "inherit",
+          stderr: "inherit",
+        } as const;
+        let child: Bun.Subprocess;
+        try {
+          child = Bun.spawn([...service.command], spawnOptions);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOEXEC") {
+            const [program, ...args] = service.command;
+            const scriptPath = program.includes("/") ? program : Bun.which(program, { cwd: serviceCwd, PATH: env.PATH }) ?? program;
+            child = Bun.spawn(["/bin/sh", scriptPath, ...args], spawnOptions);
+          } else {
+            const reason = error instanceof Error ? error.message : String(error);
+            return yield* Effect.fail(new Error(`Could not start service "${service.name}" (${service.command.join(" ")}): ${reason}. Check that the program is installed and available on PATH.`));
+          }
+        }
+        children.push({ service, child });
+        const mustCheck = Boolean(background) || services.length > 1;
+        if (mustCheck && (service.ports.length > 0 || service.readiness)) {
+          yield* waitForReadiness(service, report, () => children);
+        }
+      }
+
+      if (background) {
+        const earlyExit = children.map(({ service, child }) => serviceExitError(service, child))
+          .reduce((left, right) => Effect.raceFirst(left, right));
+        yield* Effect.raceFirst(background.ready(urls, projectRoot), earlyExit);
+      }
+      else {
+        if (!options.json) printUrls(urls, true);
+        const qr = options.qr || options.image ? yield* renderQr(preferredUrl(urls), Boolean(options.image)) : undefined;
+        if (options.json) process.stdout.write(JSON.stringify({ urls, ...qr }) + "\n");
+        else if (qr) printQr(qr, process.stderr);
+      }
+
+      const results = children.map(({ child, service }) => task(() => child.exited).pipe(Effect.map((code) => ({ code, service, child }))));
+      const result = results.length ? results.reduce((left, right) => Effect.raceFirst(left, right)).pipe(Effect.map(({ code, child }) => {
+        const signal = child.signalCode;
+        return typeof signal === "string" ? signalExitCode(signal) : typeof signal === "number" ? 128 + signal : code;
+      })) : Effect.succeed(0);
+      return yield* tailnet ? Effect.raceFirst(result, tailnet.closed) : result;
+    });
+
+    return yield* runServices;
+  });
   return yield* Effect.raceFirst(Effect.scoped(lifecycle), termination(background?.signal).pipe(
     Effect.map((signal) => {
       exitSignal = signal;
@@ -282,6 +435,62 @@ const run = Effect.fn("run")(function* (
   ));
 });
 
+function expandFrameworkServices(
+  services: readonly ProjectService[],
+  roles: readonly string[],
+  ports: readonly number[],
+): ExpandedService[] {
+  const render = (template: string) => template.replace(/\{\{([^{}]*)\}\}/g, (_match, key: string) => {
+    if (key === "host") return "127.0.0.1";
+    const index = key.startsWith("port.") ? roles.indexOf(key.slice(5)) : -1;
+    if (index >= 0) return String(ports[index]);
+    throw new Error(`Unknown framework placeholder {{${key}}}.`);
+  });
+  return services.map((service) => {
+    const assigned = service.ports.map((role) => ports[roles.indexOf(role)]);
+    const environment: NodeJS.ProcessEnv = {
+      PREX_HOST: "127.0.0.1",
+      ...(assigned[0] === undefined ? {} : { PORT: String(assigned[0]), PREX_PORT: String(assigned[0]) }),
+    };
+    roles.forEach((role, index) => {
+      const port = ports[index];
+      if (port !== undefined) {
+        environment[`PREX_PORT_${index + 1}`] = String(port);
+        environment[`PREX_PORT_${role.toUpperCase()}`] = String(port);
+      }
+    });
+    for (const [key, value] of Object.entries(service.environment)) environment[key] = render(value);
+    return {
+      name: service.name,
+      command: service.command.map(render),
+      ports: assigned,
+      dependsOn: service.dependsOn,
+      environment,
+      readiness: service.readiness,
+      scheme: service.scheme,
+    };
+  });
+}
+
+function stopServiceGroups(running: readonly { service: ExpandedService; child: Bun.Subprocess }[], signal: NodeJS.Signals) {
+  const send = (child: Bun.Subprocess, childSignal: NodeJS.Signals) => {
+    try { process.kill(-child.pid, childSignal); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  };
+  return Effect.tryPromise({
+    try: async () => {
+      for (const { child } of running) send(child, signal);
+      await Promise.all(running.map(async ({ child }) => Promise.race([
+        child.exited,
+        new Promise((resolve) => setTimeout(resolve, 3_000)),
+      ])));
+      for (const { child } of running) send(child, "SIGKILL");
+      await Promise.all(running.map(({ child }) => child.exited));
+    },
+    catch: (error) => error instanceof Error ? error : new Error(String(error)),
+  }).pipe(Effect.orDie);
+}
+
 function printUrls(urls: Endpoint[], foreground = false) {
   const output = foreground ? process.stderr : process.stdout;
   if (foreground && urls.length) output.write(`Prex-Ports: ${urls.map(({ port }) => port).join(", ")}\n`);
@@ -289,8 +498,9 @@ function printUrls(urls: Endpoint[], foreground = false) {
 }
 
 function preferredUrl(urls: Endpoint[]): string {
-  if (!urls[0]) throw new Error("Keine URL für diese Session.");
-  return urls[0].tailscale ?? urls[0].local;
+  const endpoint = urls.find(({ name }) => name === "web") ?? urls.find(({ scheme }) => !scheme || scheme === "http" || scheme === "https") ?? urls[0];
+  if (!endpoint) throw new Error("Keine URL für diese Session.");
+  return endpoint.tailscale ?? endpoint.local;
 }
 
 function printSessions(sessions: Session[], json: boolean, plural: boolean) {
@@ -418,8 +628,10 @@ const execute = Effect.fn("prex")(function* (argv: readonly string[], level?: Lo
   if (action === "upgrade") return yield* upgrade(args);
   if (action === "__session") {
     const [id, name, ...raw] = args;
-    return yield* runSession(id, name, (signal, ready) =>
-      attempt(() => parseArgs(raw)).pipe(Effect.flatMap((options) => run(options, true, { signal, ready }))));
+    return yield* runSession(id, name, (signal, ready, progress) =>
+      attempt(() => parseArgs(raw)).pipe(Effect.flatMap((options) => run(options, true, {
+        signal, ready, progress,
+      }))));
   }
   if (managementCommands.includes(action)) return yield* manage(action, args);
   const background = action === "start";
