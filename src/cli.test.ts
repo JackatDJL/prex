@@ -141,6 +141,33 @@ command = ${JSON.stringify(child("process.exit(0)"))}
   assert.deepEqual(yield* invoke(["check"], { cwd }), { code: 0, stderr: "", stdout: "" });
 }));
 
+integration("legacy hyphenated script names remain valid without ports", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), `
+version = 1
+[scripts.check-all]
+command = ${JSON.stringify([process.execPath, "-e", "console.log('ran')"])}
+`);
+
+  const result = yield* invoke(["check-all"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout, "ran\n");
+}));
+
+integration("generic commands keep the invocation directory when config is found above", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  const tools = join(root, "tools");
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.makeDirectory(tools, { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), 'version = 1\nframework = "generic"\n');
+  yield* fs.writeFileString(join(tools, "dev-server"), "#!/bin/sh\npwd\n", { mode: 0o700 });
+
+  const result = yield* invoke(["run", "--", "./dev-server"], { cwd: tools });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout.trim(), yield* fs.realPath(tools));
+}));
+
 integration("portfolio profile sets two roles and removes its runtime directory", Effect.gen(function* () {
   const { fs, invoke } = yield* fixture();
   const output = yield* invoke(["--profile", "portfolio", ...child(
@@ -457,7 +484,10 @@ integration("Laravel and Vite auto-start in order with isolated session hot file
   const overlays = lines.filter((line) => line.startsWith("vite|")).map((line) => line.split("|")[1]);
   assert.equal(overlays.length, 2);
   assert.equal(new Set(overlays).size, 2);
+  const indexContents = yield* fs.readFileString(join(publicRoot, "index.php"));
+  yield* fs.writeFileString(join(publicRoot, "index.php"), "<?php // project file changed\n");
   for (const overlay of overlays) {
+    assert.equal(yield* fs.readFileString(join(overlay, "public", "index.php")), indexContents);
     const viteIndex = lines.findIndex((line) => line.startsWith("vite|" + overlay + "|"));
     const appIndex = lines.findIndex((line) => line.startsWith("app|" + overlay + "|"));
     assert.ok(viteIndex >= 0 && appIndex > viteIndex);
@@ -524,6 +554,33 @@ env = { SERVICE_NAME = "expo", WEB_URL = "{{url.web}}" }
   assert.equal(JSON.parse(yield* ok(["stop", "stack", "--json"])).id, session.id);
 }));
 
+integration("foreground HTTP readiness waits for a successful response", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  const source = `
+    import { createServer } from 'node:http';
+    const started = Date.now();
+    const server = createServer((_request, response) => {
+      const ready = Date.now() - started >= 400;
+      console.log(ready ? '204' : '404');
+      response.writeHead(ready ? 204 : 404).end();
+    }).listen(Number(process.env.PORT), '127.0.0.1');
+    setTimeout(() => server.close(), 900);
+  `;
+  yield* fs.makeDirectory(join(root, "config"), { recursive: true });
+  yield* fs.writeFileString(join(root, "config", "prex.toml"), `
+version = 1
+[scripts.health.services.web]
+command = ${JSON.stringify(child(source))}
+ports = ["web"]
+readiness = { http = "/ready" }
+`);
+
+  const result = yield* invoke(["health"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /204/);
+  assert.match(result.stdout, /404/);
+}));
+
 integration("config validation, ambiguous detection, early failures, and process-tree cleanup are actionable", Effect.gen(function* () {
   const { fs, root, invoke, ok } = yield* fixture();
   const configRoot = join(root, "config");
@@ -558,6 +615,17 @@ env = { API_URL = "{{url.api}}" }
   assert.equal(ambiguous.code, 1);
   assert.match(ambiguous.stderr, /mehrdeutig.*vite.*next|mehrdeutig.*next.*vite/i);
   assert.deepEqual(yield* portRecords(), []);
+
+  yield* fs.writeFileString(join(root, "artisan"), "", { mode: 0o600 });
+  yield* fs.writeFileString(join(root, "composer.json"), JSON.stringify({
+    require: { "laravel/framework": "^12.0" },
+  }));
+  const ambiguousLaravel = yield* invoke(["start", "--json", "web"]);
+  assert.equal(ambiguousLaravel.code, 1);
+  assert.match(ambiguousLaravel.stderr, /mehrdeutig.*laravel-vite.*next/i);
+  assert.deepEqual(yield* portRecords(), []);
+  yield* fs.remove(join(root, "artisan"));
+  yield* fs.remove(join(root, "composer.json"));
 
   const nextScript = `
     import { createServer } from 'node:http';

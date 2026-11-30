@@ -108,6 +108,7 @@ export const runSession = Effect.fn("runSession")(function* <E, R>(
   }
   const fs = yield* FileSystem.FileSystem;
   const path = join(sessionPath(id), "session.json");
+  const temporaryPath = path + ".tmp";
   const controller = new AbortController();
   const stop = () => controller.abort();
   const waiting = new Set<Socket>();
@@ -143,14 +144,17 @@ export const runSession = Effect.fn("runSession")(function* <E, R>(
       const session: Session = {
         id, name, cwd, startedAt: new Date().toISOString(), urls, log: join(sessionPath(id), "output.log"),
       };
-      yield* fs.writeFileString(path + ".tmp", JSON.stringify(session), { mode: 0o600, flag: "wx" });
-      yield* fs.rename(path + ".tmp", path);
+      yield* fs.writeFileString(temporaryPath, JSON.stringify(session), { mode: 0o600, flag: "wx" });
+      yield* fs.rename(temporaryPath, path);
       if (process.connected) process.send?.({ session });
-    }).pipe(Effect.uninterruptible), (message) => {
+    }), (message) => {
       if (process.connected) process.send?.({ progress: message });
     });
   }).pipe(
-    Effect.ensuring(fs.remove(path, { force: true }).pipe(
+    Effect.ensuring(Effect.all([
+      fs.remove(path, { force: true }),
+      fs.remove(temporaryPath, { force: true }),
+    ], { discard: true }).pipe(
       Effect.ensuring(Effect.sync(() => {
         for (const socket of connections) {
           if (waiting.has(socket)) socket.end("ok");

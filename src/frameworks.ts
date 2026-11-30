@@ -103,16 +103,14 @@ export const resolveFramework = Effect.fn("resolveFramework")(function* (root: s
   ]);
   const viteConfig = viteConfigFiles.some(Boolean);
   const hasVite = deps.has("vite") || viteConfig;
-  if (hasLaravel && hasVite) return "laravel-vite" as const;
-  if (hasLaravel) return "laravel" as const;
-
   const candidates: Framework[] = [];
+  if (hasLaravel) candidates.push(hasVite ? "laravel-vite" : "laravel");
   if (deps.has("next") || (yield* present("next.config.js")) || (yield* present("next.config.mjs")) || (yield* present("next.config.ts"))) candidates.push("next");
   if (deps.has("astro") || (yield* present("astro.config.mjs")) || (yield* present("astro.config.ts")) || (yield* present("astro.config.js"))) candidates.push("astro");
   if (deps.has("nuxt") || (yield* present("nuxt.config.ts")) || (yield* present("nuxt.config.js"))) candidates.push("nuxt");
   if (deps.has("@sveltejs/kit")) candidates.push("sveltekit");
-  if (candidates.length === 0 && hasVite) candidates.push("vite");
-  else if (candidates.includes("next") && hasVite) candidates.push("vite");
+  if (!hasLaravel && candidates.length === 0 && hasVite) candidates.push("vite");
+  else if (!hasLaravel && candidates.includes("next") && hasVite) candidates.push("vite");
   const unique = [...new Set(candidates)];
   if (unique.length > 1) {
     return yield* Effect.fail(new Error("Framework-Erkennung ist mehrdeutig (" + unique.join(", ") + "). Setze framework in config/prex.toml explizit."));
@@ -264,7 +262,10 @@ export const createLaravelProjectOverlay = Effect.fn("createLaravelProjectOverla
     });
     for (const entry of publicEntries) {
       if (entry.name === "hot") continue;
-      await symlink(join(publicRoot, entry.name), join(destination, "public", entry.name));
+      const source = join(publicRoot, entry.name);
+      const target = join(destination, "public", entry.name);
+      if (entry.name === "index.php") await copyFile(source, target);
+      else await symlink(source, target);
     }
   });
   return destination;

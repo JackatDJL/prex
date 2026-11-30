@@ -157,7 +157,7 @@ function decodeScript(cwd: string, name: string, value: unknown): ProjectScript 
       throw new Error("env erwartet String-Werte und gültige Variablennamen außerhalb von PREX_*.");
     }
     services = [{
-      name,
+      name: rolePattern.test(name) ? name : "web",
       command,
       ports: roles,
       dependsOn: [],

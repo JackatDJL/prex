@@ -67,7 +67,7 @@ readiness = { http = "/" }
 env = { VITE_SIGNALING_URL = "{{url.signalling}}" }
 
 [scripts.rosenfold.services.expo]
-command = ["bunx", "expo", "start", "--web", "--host", "{{host}}", "--port", "{{port.expo}}"]
+command = ["bunx", "expo", "start", "--web", "--localhost", "--port", "{{port.expo}}"]
 ports = ["expo"]
 depends_on = ["web"]
 readiness = "tcp"
@@ -78,4 +78,4 @@ Prex reserves all ports first, then starts services in dependency order and wait
 
 `{{host}}` expands to `127.0.0.1`, `{{port.role}}` to an assigned port, and `{{url.service}}` to the URL for a service's first port. A service that uses `{{url.other}}` must list `other` in `depends_on`. `readiness` may be `"tcp"` or `{ http = "/health" }`; an omitted value checks TCP for each assigned port. For each service, `PORT` and `PREX_PORT` refer to its first port. Named ports are also available as `PREX_PORT_<ROLE>` and service URLs as `PREX_URL_<SERVICE>`.
 
-Dependencies must name existing services and form an acyclic graph. `config/prex.toml` remains the escape hatch for project-specific flags and custom launch behavior. Prex passes an argument array and does not expand shell syntax.
+Dependencies must name existing services, declare at least one port, and form an acyclic graph. Prex waits for each dependency's port readiness before starting its dependents. `config/prex.toml` remains the escape hatch for project-specific flags and custom launch behavior. Prex passes an argument array and does not expand shell syntax.

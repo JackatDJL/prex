@@ -14,7 +14,7 @@
  * (at your option) any later version.
  */
 
-import { Cause, Effect, Exit, FileSystem, LogLevel, Logger, Option, References, Tracer } from "effect";
+import { Cause, Effect, Exit, FileSystem, LogLevel, Logger, Option, References, Scope, Tracer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { FetchHttpClient } from "effect/http";
 import { BunServices } from "@effect/platform-bun";
@@ -185,7 +185,7 @@ function probeHttp(url: string) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(750) });
       await response.body?.cancel();
-      return response.status < 500;
+      return response.status >= 200 && response.status < 300;
     } catch { return false; }
   })());
 }
@@ -234,12 +234,13 @@ function waitForReadiness(
 }
 
 function withHeartbeat<A, E, R>(operation: Effect.Effect<A, E, R>, report: (message: string) => void, message: string) {
-  return Effect.scoped(Effect.gen(function* () {
+  return Effect.gen(function* () {
+    const heartbeatScope = yield* Scope.make();
     yield* Effect.forkScoped(Effect.forever(Effect.sleep("8 seconds").pipe(
       Effect.tap(() => Effect.sync(() => report(message))),
-    )));
-    return yield* operation;
-  }));
+    ))).pipe(Scope.provide(heartbeatScope));
+    return yield* operation.pipe(Effect.ensuring(Scope.close(heartbeatScope, Exit.void)));
+  });
 }
 
 function termination(background?: AbortSignal) {
@@ -276,6 +277,7 @@ const run = Effect.fn("run")(function* (
   let exitSignal: NodeJS.Signals = "SIGTERM";
   const lifecycle = Effect.gen(function* () {
     const { command, profile, count } = options;
+    const invocationCwd = process.cwd();
     const report = (message: string) => {
       if (background) background.progress(message);
       else if (process.stderr.isTTY) process.stderr.write(`Prex: ${message}\n`);
@@ -334,6 +336,8 @@ const run = Effect.fn("run")(function* (
       }
       expand = (ports) => expandFrameworkServices(plan.services, portRoles, ports);
     } else {
+      cwd = invocationCwd;
+      projectRoot = invocationCwd;
       portRoles = Array.from({ length: count ?? 1 }, (_value, index) => `port_${index + 1}`);
       expand = (ports) => {
         const environment: NodeJS.ProcessEnv = {
@@ -399,7 +403,7 @@ const run = Effect.fn("run")(function* (
           }
         }
         children.push({ service, child });
-        const mustCheck = Boolean(background) || services.length > 1;
+        const mustCheck = Boolean(background) || services.length > 1 || service.readiness !== undefined;
         if (mustCheck && (service.ports.length > 0 || service.readiness)) {
           yield* waitForReadiness(service, report, () => children);
         }
