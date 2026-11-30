@@ -559,10 +559,18 @@ integration("foreground HTTP readiness waits for a successful response", Effect.
   const source = `
     import { createServer } from 'node:http';
     const started = Date.now();
-    const server = createServer((_request, response) => {
-      const ready = Date.now() - started >= 400;
-      console.log(ready ? '204' : '404');
-      response.writeHead(ready ? 204 : 404).end();
+    const server = createServer((request, response) => {
+      if (request.url === '/redirect') {
+        console.log('/redirect 302');
+        response.writeHead(302, { Location: '/available' }).end();
+      } else if (request.url === '/available') {
+        console.log('/available 204');
+        response.writeHead(204).end();
+      } else {
+        const ready = Date.now() - started >= 400;
+        console.log(ready ? '204' : '404');
+        response.writeHead(ready ? 204 : 404).end();
+      }
     }).listen(Number(process.env.PORT), '127.0.0.1');
     setTimeout(() => server.close(), 900);
   `;
@@ -573,12 +581,23 @@ version = 1
 command = ${JSON.stringify(child(source))}
 ports = ["web"]
 readiness = { http = "/ready" }
+
+[scripts.redirect.services.web]
+command = ${JSON.stringify(child(source))}
+ports = ["web"]
+readiness = { http = "/redirect" }
 `);
 
   const result = yield* invoke(["health"]);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /204/);
   assert.match(result.stdout, /404/);
+
+  const redirected = yield* invoke(["redirect"]);
+  assert.equal(redirected.code, 1, redirected.stderr);
+  assert.match(redirected.stderr, /exited during startup/);
+  assert.match(redirected.stdout, /\/redirect 302/);
+  assert.doesNotMatch(redirected.stdout, /\/available 204/);
 }));
 
 integration("config validation, ambiguous detection, early failures, and process-tree cleanup are actionable", Effect.gen(function* () {

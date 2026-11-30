@@ -183,7 +183,7 @@ function probeTcp(port: number) {
 function probeHttp(url: string) {
   return Effect.promise(() => (async () => {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(750) });
+      const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(750) });
       await response.body?.cancel();
       return response.status >= 200 && response.status < 300;
     } catch { return false; }
