@@ -20,6 +20,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { parseArgs } from "./cli.js";
+import { isFrameworkCommand } from "./frameworks.js";
 
 const cli = process.env.PREX_TEST_BINARY ?? join(import.meta.dir, "cli.ts");
 const executable = process.env.PREX_TEST_BINARY ? [cli] : [process.execPath, "--no-env-file", cli];
@@ -87,6 +88,13 @@ test("short form accepts options before the program", () => {
 test("invalid counts and a missing run separator are rejected", () => {
   assert.throws(() => parseArgs(["run", "--ports", "0", "--", "dev"]), /1 bis 5/);
   assert.throws(() => parseArgs(["run", "dev"]), /nach '--'/);
+});
+
+test("Laravel adapters only claim server commands", () => {
+  assert.equal(isFrameworkCommand(["php", "artisan", "serve"], "laravel"), true);
+  assert.equal(isFrameworkCommand(["php", "artisan", "migrate"], "laravel"), false);
+  assert.equal(isFrameworkCommand(["composer", "dev"], "laravel-vite"), true);
+  assert.equal(isFrameworkCommand(["composer", "install"], "laravel-vite"), false);
 });
 
 integration("help, argv forwarding, port environment, exit status and start failures", Effect.gen(function* () {
@@ -363,6 +371,33 @@ integration("Vite autodetection supports both start forms and parallel worktree 
   assert.match(yield* fs.readFileString(second.log), /"strict":true/);
   assert.deepEqual(JSON.parse(yield* ok(["stop-all", "--json"])).map(({ name }: { name: string }) => name).sort(), ["vite-a", "vite-b"]);
   assert.deepEqual(yield* fs.readDirectory(join(root, "prex", "ports")), []);
+}));
+
+integration("Laravel Artisan maintenance commands pass through unchanged", Effect.gen(function* () {
+  const { fs, root, invoke } = yield* fixture();
+  const bin = join(root, "bin");
+  const argsFile = join(root, "php-args.txt");
+  yield* fs.makeDirectory(bin, { recursive: true });
+  yield* fs.writeFileString(join(root, "artisan"), "", { mode: 0o600 });
+  yield* fs.writeFileString(join(root, "composer.json"), JSON.stringify({
+    require: { "laravel/framework": "^12.0" },
+  }));
+  yield* fs.writeFileString(join(bin, "php"), [
+    "#!/bin/sh",
+    "printf '%s\\n' \"$@\" > \"$PREX_TEST_ARGS_FILE\"",
+    "printf '%s\\n' \"$PORT\"",
+    "",
+  ].join("\n"), { mode: 0o700 });
+
+  const result = yield* invoke(["run", "--", "php", "artisan", "migrate", "--force"], {
+    cwd: root,
+    env: { PATH: `${bin}:${process.env.PATH}`, PREX_TEST_ARGS_FILE: argsFile },
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual((yield* fs.readFileString(argsFile)).trim().split("\n"), ["artisan", "migrate", "--force"]);
+  const port = result.stdout.trim();
+  assert.match(port, /^\d+$/);
+  assert.match(result.stderr, new RegExp(`http://127\\.0\\.0\\.1:${port}`));
 }));
 
 integration("Laravel and Vite auto-start in order with isolated session hot files", Effect.gen(function* () {

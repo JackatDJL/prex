@@ -44,12 +44,17 @@ export function isFrameworkCommand(command: readonly string[], framework: Framew
       : executable === "yarn" ? command[1]
         : undefined;
   if (script === "dev" || script === "start" || script === "serve") return true;
+  const laravelServe = isLaravelServe(command);
+  const composerScript = executable === "composer"
+    ? command[1] === "run" || command[1] === "run-script" ? command[2] : command[1]
+    : undefined;
   const direct: Readonly<Record<Framework, readonly string[]>> = {
     vite: ["vite"], next: ["next"], astro: ["astro"], nuxt: ["nuxt"],
-    sveltekit: ["svelte-kit"], laravel: ["php", "artisan"], "laravel-vite": ["php", "artisan", "composer"],
+    sveltekit: ["svelte-kit"], laravel: [], "laravel-vite": [],
   };
   return direct[framework].includes(executable ?? "") ||
-    (framework === "laravel-vite" && executable === "composer" && command[1] === "dev");
+    ((framework === "laravel" || framework === "laravel-vite") && laravelServe) ||
+    (framework === "laravel-vite" && composerScript === "dev");
 }
 
 function parseManifest<T>(source: string, label: string): T {
@@ -180,16 +185,18 @@ export const createFrameworkPlan = Effect.fn("createFrameworkPlan")(function* (
 
   if (framework === "laravel-vite") {
     const viteCommand = addFlags(scriptCommand(manager, "dev"), ["--host", "{{host}}", "--port", "{{port.vite}}", "--strictPort", ...extraArgs]);
+    const appCommand = isLaravelServe(command) ? command : ["php", "artisan", "serve"];
     services = [
       service("vite", viteCommand, ["vite"], { kind: "http", path: "/@vite/client" }),
-      service("app", ["php", "artisan", "serve", "--host", "{{host}}", "--port", "{{port.app}}"], ["app"], { kind: "http", path: "/up" }, {
+      service("app", [...appCommand, "--host", "{{host}}", "--port", "{{port.app}}"], ["app"], { kind: "http", path: "/up" }, {
         dependsOn: ["vite"],
         environment: { SERVER_HOST: "{{host}}", SERVER_PORT: "{{port.app}}", APP_URL: "http://{{host}}:{{port.app}}" },
       }),
     ];
     projectOverlay = true;
   } else if (framework === "laravel") {
-    services = [service("app", ["php", "artisan", "serve", "--host", "{{host}}", "--port", "{{port.app}}", ...extraArgs], ["app"], { kind: "http", path: "/up" }, {
+    const appCommand = isLaravelServe(command) ? command : ["php", "artisan", "serve"];
+    services = [service("app", [...appCommand, "--host", "{{host}}", "--port", "{{port.app}}", ...extraArgs], ["app"], { kind: "http", path: "/up" }, {
       environment: { SERVER_HOST: "{{host}}", SERVER_PORT: "{{port.app}}", APP_URL: "http://{{host}}:{{port.app}}" },
     })];
   } else {
@@ -216,6 +223,11 @@ export const createFrameworkPlan = Effect.fn("createFrameworkPlan")(function* (
     projectOverlay,
   } satisfies FrameworkPlan;
 });
+
+function isLaravelServe(command: readonly string[]): boolean {
+  return command[0]?.split(/[\\/]/).at(-1)?.toLowerCase() === "php" &&
+    command[1] === "artisan" && command[2] === "serve";
+}
 
 /**
  * Build a session-local Laravel project root using symlinks for source files.
