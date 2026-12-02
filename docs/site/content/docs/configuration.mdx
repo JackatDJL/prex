@@ -19,7 +19,6 @@ Im Projektroot startet `prex start web` das übliche `dev`-Script aus `package.j
 
 ```sh
 prex start -- bun run dev
-prex start -- composer dev
 ```
 
 Prex liest bei jedem Start `package.json`, `composer.json`, Framework-Konfigurationsdateien und Laravels `artisan`. Die Erkennung wird weder gespeichert noch in Projektdateien zurückgeschrieben. Mit `framework = ""` in `config/prex.toml` forderst du dieselbe Erkennung ausdrücklich an. Ein Wert wie `"vite"` oder `"next"` setzt sie außer Kraft; `"generic"` verwendet nur `PORT`.

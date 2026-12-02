@@ -1,11 +1,11 @@
 ---
 title: Installation and upgrades
-description: Choose the native binary or npm and switch between Stable and Nightly.
+description: Choose the native binary or Bun package and switch between Stable and Nightly.
 ---
 
 ## Install the native binary
 
-The installer supports Linux and macOS on x64 and ARM64. It requires Bash, curl and a SHA-256 utility. A published binary must exist for the chosen channel. For a machine where Bun 1.4.4 or later is already available, npm is an alternative.
+The installer supports Linux and macOS on x64 and ARM64. It requires Bash, curl and a SHA-256 utility. A published binary must exist for the chosen channel. If you have Bun 1.4.4 or later, install the published JavaScript package with Bun.
 
 ```sh
 curl -fsSL https://prex.djl.foundation/install | bash
@@ -34,11 +34,17 @@ main ── new commit? ── Bun build ── Nightly ──┐
 prod ─── approved change ── Bun build ── Stable ┘
 ```
 
-## Install with npm
+## Install with Bun
 
 ```sh
-npm install -g @jkxrx/prex
-npm install -g @jkxrx/prex@latest
+bun add -g @jkxrx/prex
+bun add -g @jkxrx/prex@latest
 ```
 
-The second command updates a global npm installation. For a reproducible project setup, add a specific package version to dev dependencies and commit the lockfile. A compiled Prex binary includes its own runtime. Your dev commands still need their respective tools, such as PHP for Laravel or Node.js for some JavaScript projects.
+The second command updates a global Bun installation. For a reproducible project setup, add a specific package version to dev dependencies and commit the lockfile. A compiled Prex binary includes its own runtime. Your dev commands still need their respective tools, such as PHP for Laravel or Bun for JavaScript projects.
+
+For a pinned project version, add Prex as a development dependency and commit the Bun lockfile:
+
+```sh
+bun add --dev @jkxrx/prex@0.1.0
+```

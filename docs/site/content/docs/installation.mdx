@@ -1,6 +1,6 @@
 ---
 title: Installieren und aktualisieren
-description: Native Binary, npm-Paket und die Kanäle Stable und Nightly.
+description: Native Binary, Bun-Paket und die Kanäle Stable und Nightly.
 ---
 
 ## Welche Installation passt?
@@ -8,10 +8,10 @@ description: Native Binary, npm-Paket und die Kanäle Stable und Nightly.
 | Installation | Voraussetzungen | Updates |
 | --- | --- | --- |
 | Shell-Installer | Linux oder macOS, Bash, curl und ein SHA-256-Werkzeug | `prex upgrade` |
-| npm | Bun ab 1.4.4 und npm | `npm install -g @jkxrx/prex@latest` |
+| Bun | Bun ab 1.4.4 | `bun add -g @jkxrx/prex@latest` |
 | Projektspezifisch | Bun und Paketmanager des Projekts | Version im Projekt und im Lockfile ändern |
 
-Der Shell-Installer braucht einen veröffentlichten Binary-Build. Wenn im Download-Repository noch kein Release für deinen Kanal existiert, verwende das npm-Paket. Das npm-Paket bringt JavaScript mit und braucht Bun ab 1.4.4. Die native Binary enthält die von Bun benötigte Laufzeit. Für einen gestarteten Befehl wie `php artisan serve` oder `npm run dev` brauchst du weiterhin die Werkzeuge dieses Projekts.
+Der Shell-Installer braucht einen veröffentlichten Binary-Build. Wenn im Download-Repository noch kein Release für deinen Kanal existiert, installiere das veröffentlichte JavaScript-Paket mit Bun. Es braucht Bun ab 1.4.4. Die native Binary enthält die von Bun benötigte Laufzeit. Für einen gestarteten Befehl wie `php artisan serve` oder `bun run dev` brauchst du weiterhin die Werkzeuge dieses Projekts.
 
 ## Mit dem Shell-Installer starten
 
@@ -54,15 +54,21 @@ main ── Änderungen? ── Bun-Build ── Nightly-Release ──┐
 prod ─── Freigabe ──── Bun-Build ── Stable-Release ───┘                  ~/.prex/channel
 ```
 
-## npm und CI
+## Bun und CI
 
 ```sh
-npm install -g @jkxrx/prex
-npx --yes --package @jkxrx/prex@0.1.0 prex --help
+bun add -g @jkxrx/prex
+bunx --package @jkxrx/prex@0.1.0 prex --help
 ```
 
 Für ein Projekt mit Lockfile ist eine lokale Dev-Abhängigkeit besser reproduzierbar. Die Teammitglieder benutzen dann dieselbe Version und können Änderungen im Lockfile prüfen. Ein globaler Installer eignet sich zum Experimentieren am eigenen Rechner. Wenn im CI eine bestimmte Version notwendig ist, installiere sie ausdrücklich und verlasse dich nicht auf den neuesten Kanal.
 
+Für eine feste Projektversion installierst du Prex lokal und committest das Bun-Lockfile:
+
+```sh
+bun add --dev @jkxrx/prex@0.1.0
+```
+
 ## Aufräumen und neu beginnen
 
-Beende zuerst deine eigenen Prex-Sessions, wenn auch die darin laufenden Programme beendet werden sollen. Entferne dann die Binary und die Kanaldatei aus deinem Installationsordner. Konfiguration und Session-Zustand liegen in den jeweiligen XDG-Verzeichnissen. Du kannst die CLI austauschen, ohne deine Projekt-Scripts oder deinen Portbereich zu löschen. Bei einer npm-Installation übernimmt `npm uninstall -g @jkxrx/prex` die Entfernung des globalen Pakets.
+Beende zuerst deine eigenen Prex-Sessions, wenn auch die darin laufenden Programme beendet werden sollen. Entferne dann die Binary und die Kanaldatei aus deinem Installationsordner. Konfiguration und Session-Zustand liegen in den jeweiligen XDG-Verzeichnissen. Du kannst die CLI austauschen, ohne deine Projekt-Scripts oder deinen Portbereich zu löschen. Entferne eine globale Bun-Installation mit `bun remove -g @jkxrx/prex`.

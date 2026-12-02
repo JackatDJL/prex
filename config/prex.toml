@@ -2,4 +2,4 @@ version = 1
 
 [scripts.docs]
 ports = ["web"]
-command = ["npm", "--prefix", "docs/site", "run", "dev", "--", "--hostname", "{{host}}", "--port", "{{port.web}}"]
+command = ["bun", "run", "--cwd=docs/site", "dev", "--", "--hostname", "{{host}}", "--port", "{{port.web}}"]

@@ -19,7 +19,6 @@ From a project root, `prex start web` starts the conventional `dev` package scri
 
 ```sh
 prex start -- bun run dev
-prex start -- composer dev
 ```
 
 Prex reads `package.json`, `composer.json`, framework config filenames and Laravel's `artisan` file on every start. It does not cache a detection result or write back to the project. Set `framework = ""` in `config/prex.toml` to request the same detection explicitly. Set a name such as `"vite"` or `"next"` to override detection, or `"generic"` to use only `PORT`.

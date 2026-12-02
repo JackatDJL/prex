@@ -1,0 +1,103 @@
+---
+title: Framework integrations
+description: Use Prex with Laravel and HMR, Next.js, TanStack Start, Bun.serve, and Tokio.
+---
+
+Prex detects supported frameworks from project files and passes them the assigned port. In a Bun project, start the usual dev server directly. Put custom launch sequences and extra processes in [`config/prex.toml`](/en/docs/configuration/).
+
+## Laravel with Vite HMR
+
+In a Laravel/Vite project, the built-in adapter starts Vite and `php artisan serve` on separate ports. Vite reports readiness through `/@vite/client`; Laravel starts after that check passes. Each session gets a temporary project view with its own `public/` hot file, so parallel sessions do not overwrite the same file. Laravel's usual `@vite` directive detects the dev server and includes its client for HMR. Prex leaves the project unchanged; you do not need a custom runner or extra hot-file configuration.
+
+```sh
+prex start -- bun run dev
+```
+
+For detection, the project needs `artisan`, `laravel/framework` in `composer.json`, and either a Vite dependency or `vite.config.*`. The adapter starts the conventional Vite dev command and `php artisan serve`. It does not run project-specific Composer scripts or extra queue workers; add those processes in a [TOML service graph](/en/docs/configuration/) when needed.
+
+For Laravel without Vite, pass the Artisan server directly:
+
+```sh
+prex start -- php artisan serve
+```
+
+The adapter adds the loopback host and assigned port. Its built-in readiness check requests Laravel's `/up` route, which must be available in the application. See the official [Laravel Vite documentation](https://laravel.com/docs/vite) and [Vite server options](https://vite.dev/config/server-options#server-strictport).
+
+## Next.js
+
+Prex detects Next.js from `next` or `next.config.*`. Its adapter passes the loopback host and assigned port to the dev server:
+
+```sh
+prex start -- bun run dev
+```
+
+The `dev` script in `package.json` should run `next dev` without a fixed port. Alternatively, `prex start web` runs the detected dev script. See the [Next.js CLI options](https://nextjs.org/docs/app/api-reference/cli/next#next-dev-options).
+
+## TanStack Start
+
+TanStack Start supports Vite or Rsbuild. In a Vite project, Prex detects the Vite dependency or `vite.config.*` and sets the host, assigned port, and `--strictPort` so Vite does not switch to another port:
+
+```sh
+prex start -- bun run dev
+```
+
+Keep your `dev` script pointed at Vite with the existing TanStack Start configuration. You normally do not need extra `server` options in `vite.config.ts` for port assignment. For Rsbuild, use a custom TOML script that passes the assigned port to the server. See the [TanStack Start documentation](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) and Vite's [server options](https://vite.dev/config/server-options#server-port).
+
+## Bun.serve
+
+A custom `Bun.serve` server reads `PORT` and binds to loopback:
+
+```ts
+const port = Number(process.env.PORT);
+if (!Number.isInteger(port) || port < 1) throw new Error("PORT is missing");
+
+Bun.serve({
+  hostname: "127.0.0.1",
+  port,
+  fetch: () => new Response("Prex is serving this port"),
+});
+```
+
+Define the command as a generic TOML service. Prex sets `PORT` and `PREX_PORT_API`:
+
+```toml
+version = 1
+
+[scripts.api]
+ports = ["api"]
+command = ["bun", "run", "src/server.ts"]
+```
+
+Run the server in the foreground with `prex api` or as a session with `prex start api`. See [configuration](/en/docs/configuration/) for more port roles, readiness checks, and service dependencies.
+
+## Rust with Tokio
+
+Read the same `PORT` value in Rust and bind the Tokio listener to it. This HTTP example uses Axum:
+
+```rust
+use axum::{routing::get, Router};
+use tokio::net::TcpListener;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let port: u16 = std::env::var("PORT")?.parse()?;
+    let address = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(address).await?;
+    let app = Router::new().route("/", get(|| async { "Prex is serving this port" }));
+
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+```
+
+Use a generic TOML service; `cargo run` passes `PORT` and `PREX_PORT_API` to your program:
+
+```toml
+version = 1
+
+[scripts.api]
+ports = ["api"]
+command = ["cargo", "run"]
+```
+
+Run the first build in the foreground with `prex api`. This lets Cargo finish compiling before you start the server as a named session.
