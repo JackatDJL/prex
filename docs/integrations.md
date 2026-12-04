@@ -8,4 +8,4 @@ The automatic Laravel adapter covers the conventional web server and Vite asset 
 
 ## Legacy portfolio profile
 
-The `portfolio` profile and `examples/portfolio-runner.mjs` remain available for projects already using the older `HOMEPAGE_PREVIEW_*` contract. New Laravel/Vite projects do not need that profile or a copied runner; use `prex start web`, `prex start -- composer dev`, or a TOML service graph instead. The profile is maintained for compatibility and is not the path for new framework support.
+The `portfolio` profile and `examples/portfolio-runner.mjs` remain available for projects already using the older `HOMEPAGE_PREVIEW_*` contract. New Laravel/Vite projects do not need that profile or a copied runner; use `prex start web`, `prex start -- bun run dev`, or a TOML service graph instead. The profile is maintained for compatibility and is not the path for new framework support.

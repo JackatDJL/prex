@@ -1,0 +1,103 @@
+---
+title: Framework-Integrationen
+description: Nutze Prex mit Laravel und HMR, Next.js, TanStack Start, Bun.serve und Tokio.
+---
+
+Prex erkennt unterstützte Frameworks anhand der Projektdateien und übergibt den zugewiesenen Port. In einem Bun-Projekt kannst du den üblichen Dev-Server direkt starten. Eigene Startabläufe und zusätzliche Prozesse gehören in [`config/prex.toml`](/docs/configuration/).
+
+## Laravel und Vite-HMR
+
+In einem Laravel/Vite-Projekt startet der eingebaute Adapter Vite und `php artisan serve` mit getrennten Ports. Vite meldet Bereitschaft über `/@vite/client`; Laravel wird danach gestartet. Für jede Session erstellt Prex eine temporäre Projektansicht mit eigener `public/`-Hot-Datei, sodass parallele Sessions nicht dieselbe Datei überschreiben. Die übliche Laravel-`@vite`-Direktive erkennt den Dev-Server und bindet den Client für HMR ein. Das Projekt selbst wird nicht geändert; ein eigener Runner oder eine zusätzliche Hot-Datei-Konfiguration ist nicht nötig.
+
+```sh
+prex start -- bun run dev
+```
+
+Damit die Erkennung Laravel mit Vite auswählt, braucht das Projekt `artisan`, `laravel/framework` in `composer.json` und eine Vite-Abhängigkeit oder `vite.config.*`. Der Adapter startet den üblichen Vite-Dev-Befehl und `php artisan serve`. Projektspezifische Composer-Scripts und zusätzliche Queue-Worker führt er nicht aus; ergänze solche Prozesse bei Bedarf in einem [TOML-Servicegraphen](/docs/configuration/).
+
+Für Laravel ohne Vite kannst du den Artisan-Server direkt übergeben:
+
+```sh
+prex start -- php artisan serve
+```
+
+Der Adapter ergänzt Loopback-Host und reservierten Port. Die eingebaute Bereitschaftsprüfung fragt Laravels `/up`-Route ab; diese Route muss in der Anwendung verfügbar sein. Siehe auch die offiziellen [Laravel-Vite-Dokumente](https://laravel.com/docs/vite) und [Vite-Serveroptionen](https://vite.dev/config/server-options#server-strictport).
+
+## Next.js
+
+Next.js wird anhand von `next` oder `next.config.*` erkannt. Der Adapter übergibt Loopback-Host und reservierten Port an den Dev-Server:
+
+```sh
+prex start -- bun run dev
+```
+
+Das `dev`-Script in `package.json` sollte `next dev` ohne festen Port starten. Alternativ startet `prex start web` das erkannte Dev-Script. Siehe die [Next.js-CLI-Optionen](https://nextjs.org/docs/app/api-reference/cli/next#next-dev-options).
+
+## TanStack Start
+
+TanStack Start kann Vite oder Rsbuild verwenden. In einem Vite-Projekt erkennt Prex die Vite-Abhängigkeit oder `vite.config.*` und setzt Host, Port und `--strictPort`, damit Vite nicht auf einen anderen Port ausweicht:
+
+```sh
+prex start -- bun run dev
+```
+
+Lass dein `dev`-Script den Vite-Dev-Server mit der vorhandenen TanStack-Start-Konfiguration starten. Zusätzliche `server`-Optionen in `vite.config.ts` sind für die Portübergabe normalerweise nicht nötig. Bei Rsbuild verwende ein eigenes TOML-Script, das den zugewiesenen Port an den Server übergibt. Siehe die [TanStack-Start-Dokumentation](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) und Vites [Serveroptionen](https://vite.dev/config/server-options#server-port).
+
+## Bun.serve
+
+Ein eigener `Bun.serve`-Server liest den Port aus `PORT` und bindet an Loopback:
+
+```ts
+const port = Number(process.env.PORT);
+if (!Number.isInteger(port) || port < 1) throw new Error("PORT is missing");
+
+Bun.serve({
+  hostname: "127.0.0.1",
+  port,
+  fetch: () => new Response("Prex is serving this port"),
+});
+```
+
+Definiere den Startbefehl als generischen TOML-Service. Prex setzt `PORT` und `PREX_PORT_API`:
+
+```toml
+version = 1
+
+[scripts.api]
+ports = ["api"]
+command = ["bun", "run", "src/server.ts"]
+```
+
+Starte den Server im Vordergrund mit `prex api` oder als Session mit `prex start api`. Weitere Portrollen, Bereitschaftsprüfungen und Serviceabhängigkeiten beschreibt die [Konfiguration](/docs/configuration/).
+
+## Rust mit Tokio
+
+Lies denselben `PORT`-Wert in Rust und binde den Tokio-Listener daran. Dieses HTTP-Beispiel nutzt Axum:
+
+```rust
+use axum::{routing::get, Router};
+use tokio::net::TcpListener;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let port: u16 = std::env::var("PORT")?.parse()?;
+    let address = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(address).await?;
+    let app = Router::new().route("/", get(|| async { "Prex is serving this port" }));
+
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+```
+
+Verwende einen generischen TOML-Service; `cargo run` vererbt `PORT` und `PREX_PORT_API` an dein Programm:
+
+```toml
+version = 1
+
+[scripts.api]
+ports = ["api"]
+command = ["cargo", "run"]
+```
+
+Starte den ersten Build im Vordergrund mit `prex api`. So kann Cargo die Kompilierung abschließen, bevor du den Server als benannte Session startest.

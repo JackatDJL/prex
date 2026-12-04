@@ -19,12 +19,11 @@ In a supported project, start the usual `dev` script with `prex start web`. Prex
 ```sh
 prex start web
 prex start -- bun run dev
-prex start -- composer dev
 ```
 
-For Laravel/Vite, the adapter constructs the standard Vite and `php artisan serve` processes; it does not run the project's `composer dev` script or extra workers. Define additional processes in a TOML service graph.
+For Laravel/Vite, the adapter starts Vite and `php artisan serve`; it does not run the project's `composer dev` script or extra workers. Define additional processes in a TOML service graph.
 
-Open the printed URL in your browser. If the CLI is missing, see [installation](/en/docs/installation/). Use the foreground form `prex run -- bun run dev` when you want the server attached to the terminal. For custom commands and multi-service projects, see [configuration](/en/docs/configuration/).
+Open the printed URL in your browser. If the CLI is missing, see [installation](/en/docs/installation/). Use `prex run -- bun run dev` to keep the server attached to the terminal. See [framework integrations](/en/docs/frameworks/) for examples, and [configuration](/en/docs/configuration/) for custom commands and multi-service projects.
 
 ## Keep it running
 
@@ -41,4 +40,4 @@ The first command waits for framework readiness and prints the service URLs. The
 
 ## Where to go next
 
-If you already know which services you need, [configure their port roles](/en/docs/configuration/). If you want to understand when ports are reserved and released, read [the architecture guide](/en/docs/architecture/).
+See [framework integrations](/en/docs/frameworks/) for Laravel, Next.js, TanStack Start, Bun.serve and Tokio. Read [the architecture guide](/en/docs/architecture/) to understand when ports are reserved and released.

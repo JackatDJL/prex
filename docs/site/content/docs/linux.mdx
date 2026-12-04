@@ -3,7 +3,7 @@ title: Linux-Pakete
 description: Installiere Prex mit apt, dnf oder pacman aus einer lokalen Paketdatei.
 ---
 
-Der GitHub-Actions-Workflow **Publish Prex** baut die drei Pakete aus derselben Version wie das npm-Paket. Die Dateien liegen derzeit nur als GitHub-Actions-Artefakt im privaten Repo und sind für Maintainer mit Repo-Zugriff verfügbar. Öffentliche Installationen verwenden vorerst npm. Lade zum Testen das Artefakt `prex-linux` herunter und entpacke es. Alternativ kannst du die Pakete aus einem Checkout mit Bun ab 1.4.4 und installiertem nFPM selbst bauen.
+Der GitHub-Actions-Workflow **Publish Prex** baut die drei Pakete aus derselben Version wie das veröffentlichte JavaScript-Paket. Die Dateien liegen derzeit nur als GitHub-Actions-Artefakt im privaten Repo und sind für Maintainer mit Repo-Zugriff verfügbar. Installiere das veröffentlichte Paket vorerst mit Bun. Lade zum Testen das Artefakt `prex-linux` herunter und entpacke es. Alternativ kannst du die Pakete aus einem Checkout mit Bun ab 1.4.4 und installiertem nFPM selbst bauen.
 
 ```sh
 bun install --frozen-lockfile

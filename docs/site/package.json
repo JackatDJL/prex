@@ -2,11 +2,12 @@
   "name": "prex-docs",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.4",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "prebuild": "node scripts/export-skill.mjs",
-    "predev": "node scripts/export-skill.mjs"
+    "prebuild": "bun scripts/export-skill.mjs",
+    "predev": "bun scripts/export-skill.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.5",

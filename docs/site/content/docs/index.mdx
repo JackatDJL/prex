@@ -19,12 +19,11 @@ In einem unterstützten Projekt startet `prex start web` das übliche `dev`-Scri
 ```sh
 prex start web
 prex start -- bun run dev
-prex start -- composer dev
 ```
 
-Bei Laravel/Vite erstellt der Adapter die Standardprozesse für Vite und `php artisan serve`; das projektspezifische `composer dev`-Script und zusätzliche Worker werden nicht ausgeführt. Weitere Prozesse definierst du in einem TOML-Servicegraphen.
+Bei Laravel/Vite startet der Adapter Vite und `php artisan serve`; das projektspezifische `composer dev`-Script und zusätzliche Worker werden nicht ausgeführt. Weitere Prozesse definierst du in einem TOML-Servicegraphen.
 
-Öffne die ausgegebene URL im Browser. Fehlt dir die CLI noch, findest du die Einrichtung unter [Installation](/docs/installation/). Mit `prex run -- bun run dev` bleibt der Server im Vordergrund am Terminal. Eigene Befehle und mehrere Services beschreibt die [Konfiguration](/docs/configuration/).
+Öffne die ausgegebene URL im Browser. Fehlt dir die CLI noch, findest du die Einrichtung unter [Installation](/docs/installation/). Mit `prex run -- bun run dev` bleibt der Server im Vordergrund am Terminal. Framework-Beispiele stehen unter [Integrationen](/docs/frameworks/); eigene Befehle und mehrere Services beschreibt die [Konfiguration](/docs/configuration/).
 
 ## Das Preview wiederfinden
 
